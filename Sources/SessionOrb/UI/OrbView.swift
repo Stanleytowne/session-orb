@@ -22,11 +22,12 @@ public struct OrbView: View {
     private var badgeCount: Int {
         if store.waitingCount > 0 { return store.waitingCount }
         if store.runningCount > 0 { return store.runningCount }
+        if store.unreadCount > 0 { return store.unreadCount }
         return 0
     }
 
     private var restingOpacity: Double {
-        if isHoveredOrPinned || status.isActive || status == .error {
+        if isHoveredOrPinned || status.needsAttention {
             return 1.0
         }
         return 0.88
@@ -34,10 +35,10 @@ public struct OrbView: View {
 
     public var body: some View {
         ZStack {
-            // Soft ambient aura only when waiting or running (well inside 68pt canvas, zero clipping)
-            if status == .waitingApproval || status == .running {
+            // Soft ambient aura when waiting, running, or freshly completed unread
+            if status == .waitingApproval || status == .running || status == .unread {
                 Circle()
-                    .fill(status.color.opacity(pulseOpacity * 0.34))
+                    .fill(status.color.opacity(status == .unread ? 0.24 : pulseOpacity * 0.34))
                     .frame(width: 46, height: 46)
                     .blur(radius: 5)
             }
@@ -103,7 +104,7 @@ public struct OrbView: View {
                 // 2) Crisp ultra-thin outer dark hairline (razor-sharp edge on pure white backgrounds)
                 Circle()
                     .strokeBorder(
-                        status.isActive ? status.color.opacity(0.55) : Color.black.opacity(0.16),
+                        (status.isActive || status == .unread) ? status.color.opacity(0.55) : Color.black.opacity(0.16),
                         lineWidth: 0.6
                     )
                     .frame(width: Self.orbDiameter, height: Self.orbDiameter)
@@ -163,7 +164,7 @@ public struct OrbView: View {
 
     private var coreColor: Color {
         switch status {
-        case .waitingApproval, .running, .error, .done:
+        case .waitingApproval, .running, .unread, .error, .done:
             return status.color
         case .idle:
             return Color(red: 0.45, green: 0.50, blue: 0.58)
@@ -174,8 +175,9 @@ public struct OrbView: View {
         switch status {
         case .waitingApproval: return 10
         case .running: return 9.5
+        case .unread: return 9.5
         case .error: return 9.5
-        case .done: return 8.5
+        case .done: return 8.0
         case .idle: return 7.5
         }
     }

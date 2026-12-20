@@ -37,6 +37,8 @@ public final class SessionStore: ObservableObject {
     public static let defaultRecentWindow: TimeInterval = 24 * 3600
     public static let fallbackRecentWindow: TimeInterval = 72 * 3600
     private static let hiddenIdsStorageKey = "SessionOrb.hiddenSessionIds"
+    private static let unreadStorageKey = "SessionOrb.unreadSessionTimestamps"
+    private static let readStorageKey = "SessionOrb.manuallyReadTimestamps"
 
     @Published public private(set) var allSessions: [AgentSession] = []
     @Published public private(set) var sessions: [AgentSession] = []
@@ -49,7 +51,11 @@ public final class SessionStore: ObservableObject {
     private let userDefaults: UserDefaults
     private let pollQueue = DispatchQueue(label: "com.sessionorb.poll", qos: .utility)
     private let overrideLock = NSLock()
+    private let readStateLock = NSLock()
     private var webhookOverrides: [String: WebhookOverride] = [:]
+    private var previousStatuses: [String: SessionStatus] = [:]
+    private var trackedUnreadTimestamps: [String: TimeInterval] = [:]
+    private var manuallyReadTimestamps: [String: TimeInterval] = [:]
     private var timer: Timer?
     private var eventServer: LocalEventServer?
 
@@ -67,6 +73,8 @@ public final class SessionStore: ObservableObject {
         self.userDefaults = userDefaults
         let saved = userDefaults.stringArray(forKey: Self.hiddenIdsStorageKey) ?? []
         self.hiddenSessionIds = Set(saved)
+        self.trackedUnreadTimestamps = userDefaults.dictionary(forKey: Self.unreadStorageKey) as? [String: TimeInterval] ?? [:]
+        self.manuallyReadTimestamps = userDefaults.dictionary(forKey: Self.readStorageKey) as? [String: TimeInterval] ?? [:]
     }
 
     public func hideSession(id: String) {
@@ -93,6 +101,141 @@ public final class SessionStore: ObservableObject {
 
     public func isHidden(_ session: AgentSession) -> Bool {
         hiddenSessionIds.contains(session.id)
+    }
+
+    public func markAsRead(_ session: AgentSession, now: Date = Date()) {
+        let readEpoch = max(now.timeIntervalSince1970, session.updatedAt.timeIntervalSince1970)
+        readStateLock.lock()
+        trackedUnreadTimestamps.removeValue(forKey: session.id)
+        manuallyReadTimestamps[session.id] = readEpoch
+        previousStatuses[session.id] = .done
+        persistReadStateLocked(now: now)
+        readStateLock.unlock()
+
+        allSessions = allSessions.map { item in
+            var copy = item
+            if copy.id == session.id && copy.status == .unread {
+                copy.status = now.timeIntervalSince(copy.updatedAt) < 7200 ? .done : .idle
+            }
+            if !copy.sideChats.isEmpty {
+                copy.sideChats = copy.sideChats.map { child in
+                    guard child.id == session.id && child.status == .unread else { return child }
+                    var c = child
+                    c.status = now.timeIntervalSince(c.updatedAt) < 7200 ? .done : .idle
+                    return c
+                }
+            }
+            return copy
+        }.sorted(by: AgentSession.sortOrder)
+        recomputeVisibleSessions()
+    }
+
+    public func markAllAsRead(now: Date = Date()) {
+        let unreadItems = (allSessions + allSessions.flatMap(\.sideChats)).filter { $0.status == .unread }
+        guard !unreadItems.isEmpty else { return }
+
+        readStateLock.lock()
+        for item in unreadItems {
+            let readEpoch = max(now.timeIntervalSince1970, item.updatedAt.timeIntervalSince1970)
+            trackedUnreadTimestamps.removeValue(forKey: item.id)
+            manuallyReadTimestamps[item.id] = readEpoch
+            previousStatuses[item.id] = .done
+        }
+        persistReadStateLocked(now: now)
+        readStateLock.unlock()
+
+        allSessions = allSessions.map { item in
+            var copy = item
+            if copy.status == .unread {
+                copy.status = now.timeIntervalSince(copy.updatedAt) < 7200 ? .done : .idle
+            }
+            if !copy.sideChats.isEmpty {
+                copy.sideChats = copy.sideChats.map { child in
+                    guard child.status == .unread else { return child }
+                    var c = child
+                    c.status = now.timeIntervalSince(c.updatedAt) < 7200 ? .done : .idle
+                    return c
+                }
+            }
+            return copy
+        }.sorted(by: AgentSession.sortOrder)
+        recomputeVisibleSessions()
+    }
+
+    private func persistReadStateLocked(now: Date) {
+        let cutoff = now.timeIntervalSince1970 - 48 * 3600
+        trackedUnreadTimestamps = trackedUnreadTimestamps.filter { $0.value >= cutoff }
+        manuallyReadTimestamps = manuallyReadTimestamps.filter { $0.value >= cutoff }
+        userDefaults.set(trackedUnreadTimestamps, forKey: Self.unreadStorageKey)
+        userDefaults.set(manuallyReadTimestamps, forKey: Self.readStorageKey)
+    }
+
+    /// Applies cross-client "completed & unread" tracking (running/waiting -> done) and
+    /// reconciles with native unread flags (e.g. Codex) and user read actions.
+    public func applyUnreadTracking(to items: [AgentSession], now: Date = Date()) -> [AgentSession] {
+        readStateLock.lock()
+        var dirty = false
+        let updated = items.map { item -> AgentSession in
+            var parent = resolveUnreadState(for: item, now: now, dirty: &dirty)
+            if !parent.sideChats.isEmpty {
+                parent.sideChats = parent.sideChats.map { child in
+                    resolveUnreadState(for: child, now: now, dirty: &dirty)
+                }.sorted(by: AgentSession.sortOrder)
+            }
+            return parent
+        }
+        if dirty {
+            persistReadStateLocked(now: now)
+        }
+        readStateLock.unlock()
+        return updated
+    }
+
+    private func resolveUnreadState(
+        for session: AgentSession,
+        now: Date,
+        dirty: inout Bool
+    ) -> AgentSession {
+        var copy = session
+        let id = copy.id
+        let prev = previousStatuses[id]
+        let updatedEpoch = copy.updatedAt.timeIntervalSince1970
+        let readEpoch = manuallyReadTimestamps[id] ?? 0
+
+        if copy.status.isActive {
+            if trackedUnreadTimestamps.removeValue(forKey: id) != nil {
+                dirty = true
+            }
+        } else if copy.status == .unread {
+            if readEpoch >= updatedEpoch - 2 {
+                // User already clicked/marked this completion as read in SessionOrb
+                copy.status = now.timeIntervalSince(copy.updatedAt) < 7200 ? .done : .idle
+            }
+        } else if copy.status == .done || copy.status == .idle {
+            if prev?.isActive == true {
+                // Just transitioned from running/waiting to done -> mark unread!
+                let completionEpoch = max(now.timeIntervalSince1970, updatedEpoch)
+                if readEpoch < completionEpoch - 2 {
+                    trackedUnreadTimestamps[id] = completionEpoch
+                    copy.status = .unread
+                    dirty = true
+                }
+            } else if prev == .unread && copy.source == .codex && trackedUnreadTimestamps[id] == nil {
+                // Native Codex unread was cleared inside Codex Desktop -> stay done
+            } else if let trackedTs = trackedUnreadTimestamps[id] {
+                let isExpired = now.timeIntervalSince1970 - trackedTs > Self.defaultRecentWindow
+                let isRead = readEpoch >= trackedTs - 2
+                if isExpired || isRead {
+                    trackedUnreadTimestamps.removeValue(forKey: id)
+                    dirty = true
+                } else {
+                    copy.status = .unread
+                }
+            }
+        }
+
+        previousStatuses[id] = copy.status
+        return copy
     }
 
     private func persistHiddenIds() {
@@ -153,7 +296,8 @@ public final class SessionStore: ObservableObject {
             }
 
             let merged = self.mergeWithWebhooks(fetched)
-            let sortedAll = merged.sorted(by: AgentSession.sortOrder)
+            let tracked = self.applyUnreadTracking(to: merged)
+            let sortedAll = tracked.sorted(by: AgentSession.sortOrder)
 
             DispatchQueue.main.async {
                 self.allSessions = sortedAll
@@ -172,14 +316,14 @@ public final class SessionStore: ObservableObject {
         recentWindow: TimeInterval = SessionStore.defaultRecentWindow
     ) -> [AgentSession] {
         let sorted = all.sorted(by: AgentSession.sortOrder)
-        let active = sorted.filter { $0.effectiveStatus.isActive || $0.effectiveStatus == .error }
-        let inactive = sorted.filter { !($0.effectiveStatus.isActive || $0.effectiveStatus == .error) }
+        let priority = sorted.filter { $0.effectiveStatus.needsAttention }
+        let rest = sorted.filter { !$0.effectiveStatus.needsAttention }
 
-        let recent24h = inactive.filter { now.timeIntervalSince($0.effectiveUpdatedAt) <= recentWindow }
-        var combined = active + recent24h
+        let recent24h = rest.filter { now.timeIntervalSince($0.effectiveUpdatedAt) <= recentWindow }
+        var combined = priority + recent24h
 
         if combined.count < 3 {
-            let fallback = inactive.filter {
+            let fallback = rest.filter {
                 let age = now.timeIntervalSince($0.effectiveUpdatedAt)
                 return age > recentWindow && age <= fallbackRecentWindow
             }
@@ -187,8 +331,8 @@ public final class SessionStore: ObservableObject {
             combined.append(contentsOf: fallback.prefix(needed))
         }
 
-        // Never drop active sessions even if there are more than maxCount
-        let limit = max(maxCount, active.count)
+        // Never drop active or unread sessions even if there are more than maxCount
+        let limit = max(maxCount, priority.count)
         return Array(combined.prefix(limit))
     }
 
@@ -363,9 +507,14 @@ public final class SessionStore: ObservableObject {
         flattenedVisibleSessions.filter { $0.status == .running }.count
     }
 
+    public var unreadCount: Int {
+        flattenedVisibleSessions.filter { $0.status == .unread }.count
+    }
+
     public var aggregateStatus: SessionStatus {
         if waitingCount > 0 { return .waitingApproval }
         if runningCount > 0 { return .running }
+        if unreadCount > 0 { return .unread }
         if flattenedVisibleSessions.contains(where: { $0.status == .error }) { return .error }
         if flattenedVisibleSessions.contains(where: { $0.status == .done }) { return .done }
         return .idle
@@ -375,6 +524,7 @@ public final class SessionStore: ObservableObject {
         var parts: [String] = []
         if waitingCount > 0 { parts.append("\(waitingCount) 等确认") }
         if runningCount > 0 { parts.append("\(runningCount) 运行中") }
+        if unreadCount > 0 { parts.append("\(unreadCount) 待查收") }
         if parts.isEmpty {
             return "近 24 小时 · \(sessions.count) 项"
         }

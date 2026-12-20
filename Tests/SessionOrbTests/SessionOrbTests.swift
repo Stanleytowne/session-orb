@@ -351,4 +351,51 @@ final class SessionOrbTests: XCTestCase {
         XCTAssertEqual(session.detail, "Benchmarking frame times")
         XCTAssertEqual(session.jumpTarget, .codexThread(id: tid, hostId: "remote-ssh-discovered:devbox"))
     }
+
+    func testUnreadCompletionTransitionAndMarkAsRead() {
+        let suiteName = "SessionOrbTests.unread.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = SessionStore(userDefaults: defaults)
+        let t0 = Date()
+        let running = AgentSession(
+            id: "antigravity:demo-1",
+            rawId: "demo-1",
+            source: .antigravity,
+            title: "Build release pipeline",
+            status: .running,
+            updatedAt: t0,
+            jumpTarget: .url("antigravity://open")
+        )
+
+        // Poll 1: observed running
+        let first = store.applyUnreadTracking(to: [running], now: t0)
+        XCTAssertEqual(first.first?.status, .running)
+
+        // Poll 2: transitions running -> done => automatically promoted to .unread
+        var completed = running
+        completed.status = .done
+        completed.updatedAt = t0.addingTimeInterval(30)
+        let second = store.applyUnreadTracking(to: [completed], now: t0.addingTimeInterval(32))
+        XCTAssertEqual(second.first?.status, .unread)
+
+        // User clicks/reads it -> immediately becomes .done and suppresses native .unread flicker
+        store.markAsRead(second[0], now: t0.addingTimeInterval(40))
+        var nativeUnreadStillCached = completed
+        nativeUnreadStillCached.status = .unread
+        let third = store.applyUnreadTracking(to: [nativeUnreadStillCached], now: t0.addingTimeInterval(42))
+        XCTAssertEqual(third.first?.status, .done)
+
+        // Sorting places unread above already-read done sessions
+        let readDone = AgentSession(
+            id: "codex:done-1", rawId: "done-1", source: .codex, title: "Already Read",
+            status: .done, updatedAt: t0.addingTimeInterval(100), jumpTarget: .url("codex://threads/done-1")
+        )
+        let freshUnread = AgentSession(
+            id: "codex:unread-1", rawId: "unread-1", source: .codex, title: "Just Finished",
+            status: .unread, updatedAt: t0.addingTimeInterval(50), jumpTarget: .url("codex://threads/unread-1")
+        )
+        XCTAssertEqual([readDone, freshUnread].sorted(by: AgentSession.sortOrder).first?.id, "codex:unread-1")
+    }
 }

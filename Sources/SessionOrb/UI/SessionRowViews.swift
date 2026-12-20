@@ -4,6 +4,7 @@ struct SessionRowView: View {
     let session: AgentSession
     let isHidden: Bool
     let onTap: () -> Void
+    let onMarkAsRead: () -> Void
     let onToggleHide: () -> Void
 
     @State private var isHovered = false
@@ -111,6 +112,9 @@ struct SessionRowView: View {
         }
         .contextMenu {
             Button("跳转到此对话") { onTap() }
+            if session.status == .unread {
+                Button("标为已读") { onMarkAsRead() }
+            }
             Button(isHidden ? "恢复显示此对话" : "隐去此对话") { onToggleHide() }
         }
     }
@@ -136,12 +140,18 @@ struct SessionRowView: View {
         if session.status == .waitingApproval {
             return isHovered ? session.status.color.opacity(0.22) : session.status.color.opacity(0.12)
         }
+        if session.status == .unread {
+            return isHovered ? session.status.color.opacity(0.19) : session.status.color.opacity(0.10)
+        }
         return isHovered ? Color.white.opacity(0.11) : Color.white.opacity(0.035)
     }
 
     private var rowBorder: Color {
         if session.status == .waitingApproval {
             return session.status.color.opacity(0.45)
+        }
+        if session.status == .unread {
+            return session.status.color.opacity(0.38)
         }
         return isHovered ? Color.white.opacity(0.16) : Color.white.opacity(0.05)
     }
@@ -151,6 +161,7 @@ struct SessionRowView: View {
             Circle()
                 .fill(session.status.color)
                 .frame(width: 5.5, height: 5.5)
+                .shadow(color: session.status == .unread ? session.status.color.opacity(0.75) : .clear, radius: 2.5)
             Text(session.status.label)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(session.status == .idle ? .white.opacity(0.50) : session.status.color)
@@ -159,7 +170,7 @@ struct SessionRowView: View {
         .padding(.vertical, 2.5)
         .background(
             Capsule()
-                .fill(session.status.color.opacity(session.status == .idle ? 0.08 : 0.15))
+                .fill(session.status.color.opacity(session.status == .idle ? 0.08 : (session.status == .unread ? 0.18 : 0.15)))
         )
         .fixedSize()
     }
@@ -169,6 +180,7 @@ struct SideChatSubRowView: View {
     let session: AgentSession
     let isHidden: Bool
     let onTap: () -> Void
+    let onMarkAsRead: () -> Void
     let onToggleHide: () -> Void
 
     @State private var isHovered = false
@@ -243,14 +255,20 @@ struct SideChatSubRowView: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isHovered ? Color.white.opacity(0.09) : Color.white.opacity(0.025))
+                .fill(
+                    session.status == .unread
+                        ? session.status.color.opacity(isHovered ? 0.16 : 0.09)
+                        : (isHovered ? Color.white.opacity(0.09) : Color.white.opacity(0.025))
+                )
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
                     session.status == .waitingApproval
                         ? session.status.color.opacity(0.42)
-                        : (isHovered ? Color.white.opacity(0.14) : Color.white.opacity(0.04)),
+                        : (session.status == .unread
+                            ? session.status.color.opacity(0.35)
+                            : (isHovered ? Color.white.opacity(0.14) : Color.white.opacity(0.04))),
                     lineWidth: 0.7
                 )
         )
@@ -262,6 +280,9 @@ struct SideChatSubRowView: View {
         }
         .contextMenu {
             Button("跳转到此 Side Chat") { onTap() }
+            if session.status == .unread {
+                Button("标为已读") { onMarkAsRead() }
+            }
             Button(isHidden ? "恢复显示此 Side Chat" : "隐去此 Side Chat") { onToggleHide() }
         }
     }

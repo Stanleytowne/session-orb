@@ -40,6 +40,7 @@ public enum SessionSource: String, Codable, CaseIterable, Identifiable {
 public enum SessionStatus: String, Codable, Comparable {
     case waitingApproval = "waiting_approval"
     case running = "running"
+    case unread = "unread"
     case error = "error"
     case done = "done"
     case idle = "idle"
@@ -48,9 +49,10 @@ public enum SessionStatus: String, Codable, Comparable {
         switch self {
         case .waitingApproval: return 0
         case .running: return 1
-        case .error: return 2
-        case .done: return 3
-        case .idle: return 4
+        case .unread: return 2
+        case .error: return 3
+        case .done: return 4
+        case .idle: return 5
         }
     }
 
@@ -62,6 +64,7 @@ public enum SessionStatus: String, Codable, Comparable {
         switch self {
         case .waitingApproval: return "等待允许"
         case .running: return "运行中"
+        case .unread: return "待查收"
         case .error: return "出错"
         case .done: return "已完成"
         case .idle: return "空闲"
@@ -72,14 +75,19 @@ public enum SessionStatus: String, Codable, Comparable {
         switch self {
         case .waitingApproval: return Color(red: 1.0, green: 0.66, blue: 0.18)
         case .running: return Color(red: 0.28, green: 0.68, blue: 1.0)
+        case .unread: return Color(red: 0.18, green: 0.88, blue: 0.60)
         case .error: return Color(red: 1.0, green: 0.36, blue: 0.36)
-        case .done: return Color(red: 0.24, green: 0.82, blue: 0.54)
+        case .done: return Color(red: 0.45, green: 0.72, blue: 0.58)
         case .idle: return Color.white.opacity(0.45)
         }
     }
 
     public var isActive: Bool {
         self == .waitingApproval || self == .running
+    }
+
+    public var needsAttention: Bool {
+        self == .waitingApproval || self == .running || self == .unread || self == .error
     }
 }
 
@@ -182,10 +190,12 @@ public struct AgentSession: Identifiable, Equatable {
     public static func sortOrder(_ lhs: AgentSession, _ rhs: AgentSession) -> Bool {
         let lStatus = lhs.effectiveStatus
         let rStatus = rhs.effectiveStatus
-        if lStatus.isActive != rStatus.isActive {
-            return lStatus.isActive
+        let lTier = sortTier(for: lStatus)
+        let rTier = sortTier(for: rStatus)
+        if lTier != rTier {
+            return lTier < rTier
         }
-        if lStatus.isActive && rStatus.isActive && lStatus != rStatus {
+        if lTier == 0 && lStatus != rStatus {
             return lStatus < rStatus
         }
         let lDate = lhs.effectiveUpdatedAt
@@ -194,6 +204,14 @@ public struct AgentSession: Identifiable, Equatable {
             return lDate > rDate
         }
         return lhs.id < rhs.id
+    }
+
+    private static func sortTier(for status: SessionStatus) -> Int {
+        switch status {
+        case .waitingApproval, .running: return 0
+        case .unread: return 1
+        case .error, .done, .idle: return 2
+        }
     }
 }
 

@@ -68,6 +68,8 @@ public final class CodexAdapter: SessionAdapter {
         }
 
         // 4. Overlay authoritative real-time turn lifecycle state from Codex Desktop local logs
+        //    and native unread receipts from Codex global state / state_5.sqlite
+        let nativeUnreadIds = globalMeta.unreadThreadIds.union(loadLocalUnreadReceiptIds())
         for (rawId, var session) in sessionsById {
             if let live = liveLogStates[rawId] {
                 session = applyLiveLogState(
@@ -77,17 +79,20 @@ public final class CodexAdapter: SessionAdapter {
                     now: now
                 )
             }
+            session = applyNativeUnreadIfEligible(session, unreadIds: nativeUnreadIds, now: now)
+
             if !session.sideChats.isEmpty {
                 session.sideChats = session.sideChats.map { child in
+                    var updatedChild = child
                     if let live = liveLogStates[child.rawId] {
-                        return applyLiveLogState(
+                        updatedChild = applyLiveLogState(
                             live,
-                            to: child,
+                            to: updatedChild,
                             userActivityDate: globalMeta.userActivityDates[child.rawId],
                             now: now
                         )
                     }
-                    return child
+                    return applyNativeUnreadIfEligible(updatedChild, unreadIds: nativeUnreadIds, now: now)
                 }
                 session.sideChats.sort(by: AgentSession.sortOrder)
             }
@@ -132,13 +137,41 @@ public final class CodexAdapter: SessionAdapter {
                 updated.status = age < 7200 ? .done : .idle
                 updated.detail = live.detail
             }
-        case .idle, .error:
+        case .idle, .error, .unread:
             if updated.isRemote {
                 updated.status = live.status
                 updated.detail = live.detail
             }
         }
         return updated
+    }
+
+    private func applyNativeUnreadIfEligible(
+        _ session: AgentSession,
+        unreadIds: Set<String>,
+        now: Date
+    ) -> AgentSession {
+        guard !session.status.isActive,
+              session.status != .error,
+              unreadIds.contains(session.rawId),
+              now.timeIntervalSince(session.updatedAt) <= 86400 else {
+            return session
+        }
+        var copy = session
+        copy.status = .unread
+        return copy
+    }
+
+    private func loadLocalUnreadReceiptIds() -> Set<String> {
+        let dbPath = codexRoot + "/state_5.sqlite"
+        guard let reader = SQLiteReader(path: dbPath) else { return [] }
+        var ids: Set<String> = []
+        reader.query("SELECT thread_id FROM thread_read_receipts WHERE first_unread_turn IS NOT NULL AND first_unread_turn != '';") { stmt in
+            if let tid = SQLiteReader.string(stmt, 0), !tid.isEmpty {
+                ids.insert(tid)
+            }
+        }
+        return ids
     }
 
     // MARK: - Source 1: ~/.codex/sqlite/codex.db (local_thread_catalog)
@@ -439,6 +472,7 @@ public final class CodexAdapter: SessionAdapter {
         var remoteActivityMs: [String: (hostId: String, ms: Double)] = [:]
         var userActivityDates: [String: Date] = [:]
         var assignments: [String: (projectId: String?, hostId: String)] = [:]
+        var unreadThreadIds: Set<String> = []
 
         func displayName(forHostId hostId: String) -> String {
             if let known = hostDisplayNames[hostId], !known.isEmpty {
@@ -461,7 +495,8 @@ public final class CodexAdapter: SessionAdapter {
             "remote-projects",
             "thread-project-assignments",
             "thread-user-activity-times-v1",
-            "prompt-history"
+            "prompt-history",
+            "electron-thread-read-state-v1"
         ]
         let inClause = keys.map { "'\($0)'" }.joined(separator: ", ")
         reader.query("SELECT key, value FROM settings WHERE key IN (\(inClause));") { stmt in
@@ -546,6 +581,17 @@ public final class CodexAdapter: SessionAdapter {
             for (tid, info) in dict {
                 if let hostId = info["hostId"] as? String, hostId != "local" {
                     meta.assignments[tid] = (info["projectId"] as? String, hostId)
+                }
+            }
+        }
+
+        if let str = rawSettings["electron-thread-read-state-v1"],
+           let data = str.data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let unreadByIdentity = root["unreadByIdentity"] as? [String: [String: [String]]] {
+            for (_, hostMap) in unreadByIdentity {
+                for (_, tids) in hostMap {
+                    meta.unreadThreadIds.formUnion(tids)
                 }
             }
         }

@@ -101,6 +101,11 @@ public struct SessionPopoverView: View {
 
             Menu {
                 Button("刷新会话") { store.refreshNow() }
+                if store.unreadCount > 0 {
+                    Button("全部标为已读 (\(store.unreadCount))") {
+                        store.markAllAsRead()
+                    }
+                }
                 Button("重置悬浮球位置") { onResetPosition() }
                 Divider()
                 if !store.hiddenSessionIds.isEmpty {
@@ -229,6 +234,7 @@ public struct SessionPopoverView: View {
                                     session: session,
                                     isHidden: hidden,
                                     onTap: { onSelectSession(session) },
+                                    onMarkAsRead: { store.markAsRead(session) },
                                     onToggleHide: {
                                         withAnimation(.easeOut(duration: 0.15)) {
                                             if hidden {
@@ -248,6 +254,7 @@ public struct SessionPopoverView: View {
                                                 session: side,
                                                 isHidden: sideHidden,
                                                 onTap: { onSelectSession(side) },
+                                                onMarkAsRead: { store.markAsRead(side) },
                                                 onToggleHide: {
                                                     withAnimation(.easeOut(duration: 0.15)) {
                                                         if sideHidden {

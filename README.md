@@ -14,7 +14,7 @@ When you run multiple AI agents in parallel across different desktop apps, it is
 
 SessionOrb stays out of your way as a translucent 36 pt floating orb on your screen:
 
-- **Glanceable status** — the orb glows amber when any session needs your approval, blue while agents are actively running, green when tasks complete, and subtle gray when idle.
+- **Glanceable status** — the orb glows amber when any session needs your approval, blue while agents are actively running, bright emerald (with count badge) when finished sessions are still unread, muted green when read, and subtle gray when idle.
 - **Hover to inspect, leave to dismiss** — hover over the orb to reveal your recent & active sessions (capped to keep noise low), move away to dismiss immediately, or click the pin icon to keep it open.
 - **One-click jump** — click any session (or nested side chat) to jump straight to that thread inside its native desktop app.
 - **Nested side chats** — side chats / "by the way" threads from both Codex and Antigravity appear directly underneath their parent session and roll up active status to the top.
