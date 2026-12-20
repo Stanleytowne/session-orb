@@ -33,9 +33,13 @@ public final class SessionStore: ObservableObject {
     @Published public private(set) var allSessions: [AgentSession] = []
     @Published public private(set) var sessions: [AgentSession] = []
     @Published public var selectedFilter: SessionFilter = .all
+    @Published private(set) var notice: String?
     @Published public private(set) var hasLoaded = false
     @Published public private(set) var accessibilityTrusted = false
     @Published public private(set) var useAccessibility: Bool
+    var showPermissionHint: Bool {
+        useAccessibility && !accessibilityTrusted && (selectedFilter == .antigravity || selectedFilter == .dsh)
+    }
     public var canUseAccessibility: Bool { useAccessibility && accessibilityTrusted }
     @Published public private(set) var hiddenSessionIds: Set<String> = []
     @Published public var showHiddenSessions: Bool = false
@@ -74,6 +78,13 @@ public final class SessionStore: ObservableObject {
         self.hiddenSessionIds = Set(saved)
         self.trackedUnreadTimestamps = userDefaults.dictionary(forKey: Self.unreadStorageKey) as? [String: TimeInterval] ?? [:]
         self.manuallyReadTimestamps = userDefaults.dictionary(forKey: Self.readStorageKey) as? [String: TimeInterval] ?? [:]
+    }
+
+    func showNotice(_ text: String) {
+        notice = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.notice == text { self?.notice = nil }
+        }
     }
 
     public func hideSession(id: String) {
@@ -430,11 +441,12 @@ public final class SessionStore: ObservableObject {
 
     public var activeSummaryText: String {
         var parts: [String] = []
-        if waitingCount > 0 { parts.append("\(waitingCount) 等确认") }
+        if waitingCount > 0 { parts.append("\(waitingCount) 待确认") }
         if runningCount > 0 { parts.append("\(runningCount) 运行中") }
         if unreadCount > 0 { parts.append("\(unreadCount) 待查收") }
         if parts.isEmpty {
-            return "近 24 小时 · \(sessions.count) 项"
+            if !hasLoaded { return "正在读取…" }
+            return sessions.isEmpty ? "" : "近期 \(sessions.count) 项"
         }
         return parts.joined(separator: " · ")
     }

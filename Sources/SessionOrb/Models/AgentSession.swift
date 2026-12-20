@@ -67,17 +67,6 @@ public enum SessionStatus: String, Codable, Comparable {
         }
     }
 
-    public var color: Color {
-        switch self {
-        case .waitingApproval: return Color(red: 1.0, green: 0.66, blue: 0.18)
-        case .running: return Color(red: 0.28, green: 0.68, blue: 1.0)
-        case .unread: return Color(red: 0.18, green: 0.88, blue: 0.60)
-        case .error: return Color(red: 1.0, green: 0.36, blue: 0.36)
-        case .done: return Color(red: 0.45, green: 0.72, blue: 0.58)
-        case .idle: return Color.white.opacity(0.45)
-        }
-    }
-
     public var isActive: Bool {
         self == .waitingApproval || self == .running
     }

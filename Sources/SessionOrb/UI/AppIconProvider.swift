@@ -17,8 +17,8 @@ public final class AppIconProvider {
         switch source {
         case .codex:
             resolved = loadAppIcon(
-                bundleIds: ["com.openai.chat", "com.openai.codex"],
-                paths: ["/Applications/ChatGPT.app", "/Applications/Codex.app"]
+                bundleIds: ["com.openai.codex", "com.openai.chat"],
+                paths: ["/Applications/Codex.app", "/Applications/ChatGPT.app"]
             )
         case .antigravity:
             resolved = loadAppIcon(
@@ -66,6 +66,15 @@ public struct SourceLogoView: View {
         self.size = size
     }
 
+    private var fallbackSymbol: String {
+        switch source {
+        case .codex: return "chevron.left.forwardslash.chevron.right"
+        case .antigravity: return "paperplane.fill"
+        case .deepseekHarness: return "bubble.left.fill"
+        case .custom: return "sparkles"
+        }
+    }
+
     public var body: some View {
         if let nsImage = AppIconProvider.shared.icon(for: source) {
             Image(nsImage: nsImage)
@@ -78,7 +87,7 @@ public struct SourceLogoView: View {
                 .fill(source.accentColor.opacity(0.22))
                 .frame(width: size, height: size)
                 .overlay(
-                    Image(systemName: "sparkles")
+                    Image(systemName: fallbackSymbol)
                         .font(.system(size: size * 0.45, weight: .semibold))
                         .foregroundColor(source.accentColor)
                 )

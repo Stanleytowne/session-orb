@@ -1,289 +1,174 @@
 import SwiftUI
 
-struct SessionRowView: View {
-    let session: AgentSession
-    let isHidden: Bool
-    let onTap: () -> Void
-    let onMarkAsRead: () -> Void
-    let onToggleHide: () -> Void
-
-    @State private var isHovered = false
-    @State private var isHideButtonHovered = false
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Button(action: onTap) {
-                HStack(alignment: .center, spacing: 10) {
-                    // Native company/app logo + optional remote globe badge
-                    ZStack(alignment: .bottomTrailing) {
-                        SourceLogoView(source: session.source, size: 28)
-                            .shadow(color: Color.black.opacity(0.28), radius: 2, x: 0, y: 1)
-
-                        if session.isRemote {
-                            Image(systemName: "globe")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundColor(Color(red: 0.36, green: 0.76, blue: 1.0))
-                                .padding(2)
-                                .background(Color(white: 0.08, opacity: 0.95))
-                                .clipShape(Circle())
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
-                                )
-                                .offset(x: 3, y: 3)
-                        }
-                    }
-                    .frame(width: 30, height: 30)
-
-                    // Title & subtitle
-                    VStack(alignment: .leading, spacing: 2.5) {
-                        Text(session.title)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundColor(.white.opacity(isHidden ? 0.55 : 0.94))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        HStack(spacing: 4) {
-                            Text(metaLine)
-                                .font(.system(size: 10.5))
-                                .foregroundColor(.white.opacity(0.50))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-
-                            Text("·")
-                                .font(.system(size: 10.5))
-                                .foregroundColor(.white.opacity(0.28))
-
-                            Text(session.relativeTimeText)
-                                .font(.system(size: 10.5))
-                                .foregroundColor(.white.opacity(0.44))
-                                .fixedSize()
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    statusPill
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            // Hover-only hide / restore action button (separate sibling button so it never triggers jump)
-            if isHovered || isHidden {
-                Button(action: onToggleHide) {
-                    Image(systemName: isHidden ? "eye" : "eye.slash")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(
-                            isHideButtonHovered
-                                ? (isHidden ? Color(red: 0.28, green: 0.82, blue: 0.54) : .white)
-                                : .white.opacity(0.52)
-                        )
-                        .frame(width: 22, height: 22)
-                        .background(
-                            Circle()
-                                .fill(isHideButtonHovered ? Color.white.opacity(0.16) : Color.white.opacity(0.06))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(isHidden ? "恢复显示此对话" : "隐去此对话")
-                .onHover { hovering in
-                    isHideButtonHovered = hovering
-                }
-                .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(rowBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(rowBorder, lineWidth: 0.8)
-        )
-        .opacity(isHidden ? 0.62 : 1.0)
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.1)) {
-                isHovered = hovering
-            }
-        }
-        .contextMenu {
-            Button("跳转到此对话") { onTap() }
-            if session.status == .unread {
-                Button("标为已读") { onMarkAsRead() }
-            }
-            Button(isHidden ? "恢复显示此对话" : "隐去此对话") { onToggleHide() }
+extension SessionStatus {
+    var symbol: String {
+        switch self {
+        case .waitingApproval: return "exclamationmark.bubble.fill"
+        case .running: return "waveform"
+        case .unread: return "envelope.fill"
+        case .error: return "exclamationmark.triangle.fill"
+        case .done: return "checkmark"
+        case .idle: return "moon"
         }
     }
 
-    private var metaLine: String {
-        var parts: [String] = []
-        if session.isRemote, let host = session.remoteHostLabel, !host.isEmpty {
-            parts.append("远程 \(host)")
+    func ink(_ mode: ColorScheme) -> Color {
+        let dark = mode == .dark
+        switch self {
+        case .waitingApproval: return Color(orbRGB: dark ? 0xFFC16A : 0xA45202)
+        case .running: return Color(orbRGB: dark ? 0x7CBCFF : 0x1263C4)
+        case .unread: return Color(orbRGB: dark ? 0x58DDB5 : 0x007653)
+        case .error: return Color(orbRGB: dark ? 0xFF8887 : 0xC0323D)
+        case .done, .idle: return PanelStyle.secondary(mode)
         }
-        if let sub = session.subtitle, !sub.isEmpty, sub != session.title {
-            parts.append(sub)
-        }
-        if let detail = session.detail, !detail.isEmpty {
-            parts.append(detail)
-        }
-        if parts.isEmpty {
-            parts.append(session.source.displayName)
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private var rowBackground: Color {
-        if session.status == .waitingApproval {
-            return isHovered ? session.status.color.opacity(0.22) : session.status.color.opacity(0.12)
-        }
-        if session.status == .unread {
-            return isHovered ? session.status.color.opacity(0.19) : session.status.color.opacity(0.10)
-        }
-        return isHovered ? Color.white.opacity(0.11) : Color.white.opacity(0.035)
-    }
-
-    private var rowBorder: Color {
-        if session.status == .waitingApproval {
-            return session.status.color.opacity(0.45)
-        }
-        if session.status == .unread {
-            return session.status.color.opacity(0.38)
-        }
-        return isHovered ? Color.white.opacity(0.16) : Color.white.opacity(0.05)
-    }
-
-    private var statusPill: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(session.status.color)
-                .frame(width: 5.5, height: 5.5)
-                .shadow(color: session.status == .unread ? session.status.color.opacity(0.75) : .clear, radius: 2.5)
-            Text(session.status.label)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundColor(session.status == .idle ? .white.opacity(0.50) : session.status.color)
-        }
-        .padding(.horizontal, 6.5)
-        .padding(.vertical, 2.5)
-        .background(
-            Capsule()
-                .fill(session.status.color.opacity(session.status == .idle ? 0.08 : (session.status == .unread ? 0.18 : 0.15)))
-        )
-        .fixedSize()
     }
 }
 
-struct SideChatSubRowView: View {
+struct SessionRowView: View {
     let session: AgentSession
+    let nested: Bool
     let isHidden: Bool
+    let now: Date
+    let canJump: Bool
     let onTap: () -> Void
     let onMarkAsRead: () -> Void
     let onToggleHide: () -> Void
 
-    @State private var isHovered = false
-    @State private var isHideHovered = false
+    @Environment(\.colorScheme) private var mode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    private var status: SessionStatus { session.status }
+    private var muted: Color { PanelStyle.secondary(mode) }
+    private var showActions: Bool { hovered || isHidden }
+    private var metadata: String {
+        var parts: [String] = []
+        if session.isRemote { parts.append(session.remoteHostLabel ?? "远程") }
+        if let project = session.subtitle, !project.isEmpty, project != session.title, project != parts.first {
+            parts.append(project)
+        }
+        if parts.isEmpty { parts.append(session.source.displayName) }
+        if status.isActive, let detail = session.detail, !detail.isEmpty,
+           !["运行中", "执行中", "远程运行中", "远程活跃中", "等待你的确认", "等待确认", "思考中"].contains(detail) {
+            parts.append(detail)
+        }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    private var helpText: String {
+        let action = canJump ? "打开会话" : "打开 \(session.source.displayName)（精确跳转需辅助功能）"
+        return [action, session.title, session.detail].compactMap { $0 }.joined(separator: "\n")
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.turn.down.right")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundColor(.white.opacity(0.32))
-                .frame(width: 12)
+        Button(action: onTap) {
+            HStack(spacing: 10) {
+                if nested {
+                    branch
+                } else {
+                    SourceLogoView(source: session.source, size: 32)
+                        .accessibilityHidden(true)
+                }
 
-            Button(action: onTap) {
-                HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(session.title)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.white.opacity(isHidden ? 0.50 : 0.86))
+                        .font(.system(size: nested ? 12.5 : 13.5, weight: status == .unread ? .semibold : .medium))
+                        .foregroundStyle(nested ? PanelStyle.text(mode).opacity(0.90) : PanelStyle.text(mode))
                         .lineLimit(1)
                         .truncationMode(.tail)
-
-                    Text(session.relativeTimeText)
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.40))
-                        .fixedSize()
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 3.5) {
-                        Circle()
-                            .fill(session.status.color)
-                            .frame(width: 5, height: 5)
-                        Text(session.status.label)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(session.status == .idle ? .white.opacity(0.46) : session.status.color)
+                    if !nested {
+                        HStack(spacing: 4) {
+                            if session.isRemote {
+                                Image(systemName: "network").font(.system(size: 10, weight: .medium))
+                            }
+                            Text(metadata).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(muted)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(session.status.color.opacity(session.status == .idle ? 0.07 : 0.14))
-                    )
-                    .fixedSize()
                 }
-                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if nested {
+                    timeLabel.opacity(showActions ? 0 : 1)
+                    statusLabel
+                } else {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        statusLabel
+                        timeLabel.frame(height: 16).opacity(showActions ? 0 : 1)
+                    }
+                }
             }
-            .buttonStyle(.plain)
-
-            if isHovered || isHidden {
-                Button(action: onToggleHide) {
-                    Image(systemName: isHidden ? "eye" : "eye.slash")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(
-                            isHideHovered
-                                ? (isHidden ? Color(red: 0.28, green: 0.82, blue: 0.54) : .white)
-                                : .white.opacity(0.48)
-                        )
-                        .frame(width: 20, height: 20)
-                        .background(
-                            Circle()
-                                .fill(isHideHovered ? Color.white.opacity(0.16) : Color.white.opacity(0.06))
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(isHidden ? "恢复显示此 Side Chat" : "隐去此 Side Chat")
-                .onHover { hovering in
-                    isHideHovered = hovering
-                }
-                .transition(.opacity)
+            .padding(.horizontal, 10)
+            .frame(height: nested ? PanelStyle.sideHeight : PanelStyle.rowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isHidden ? 0.55 : 1)
+        .accessibilityLabel("\(nested ? "子会话，" : "")\(session.source.displayName)，\(session.title)，\(status.label)，\(session.relativeTime(at: now))")
+        .help(helpText)
+        .overlay(alignment: nested ? .trailing : .bottomTrailing) {
+            if showActions {
+                quickActions
+                    .padding(.trailing, nested ? 78 : 6)
+                    .padding(.bottom, nested ? 0 : 3)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(
-                    session.status == .unread
-                        ? session.status.color.opacity(isHovered ? 0.16 : 0.09)
-                        : (isHovered ? Color.white.opacity(0.09) : Color.white.opacity(0.025))
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    session.status == .waitingApproval
-                        ? session.status.color.opacity(0.42)
-                        : (session.status == .unread
-                            ? session.status.color.opacity(0.35)
-                            : (isHovered ? Color.white.opacity(0.14) : Color.white.opacity(0.04))),
-                    lineWidth: 0.7
-                )
-        )
-        .opacity(isHidden ? 0.60 : 1.0)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.1)) {
-                isHovered = hovering
-            }
+        .background {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(hovered ? PanelStyle.hover(mode) : Color.clear)
         }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hovered)
         .contextMenu {
-            Button("跳转到此 Side Chat") { onTap() }
-            if session.status == .unread {
-                Button("标为已读") { onMarkAsRead() }
-            }
-            Button(isHidden ? "恢复显示此 Side Chat" : "隐去此 Side Chat") { onToggleHide() }
+            Button(canJump ? "打开会话" : "打开应用", action: onTap)
+            if status == .unread { Button("标为已读", action: onMarkAsRead) }
+            Button(isHidden ? "恢复显示" : "隐藏会话", action: onToggleHide)
         }
+    }
+
+    private var statusLabel: some View {
+        HStack(spacing: 4) {
+            Image(systemName: status.symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .frame(width: 13)
+            Text(status.label)
+                .font(.system(size: 11.5, weight: status.needsAttention ? .semibold : .regular))
+        }
+        .foregroundStyle(status.ink(mode))
+        .lineLimit(1)
+        .fixedSize()
+        .frame(width: 60, alignment: .trailing)
+    }
+
+    private var timeLabel: some View {
+        Text(session.relativeTime(at: now))
+            .font(.system(size: 10.5))
+            .foregroundStyle(muted)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(minWidth: nested ? 46 : 54, alignment: .trailing)
+    }
+
+    private var quickActions: some View {
+        HStack(spacing: 2) {
+            if session.status == .unread {
+                PanelButton(symbol: "checkmark.circle", label: "标为已读", size: 21, action: onMarkAsRead)
+            }
+            PanelButton(symbol: isHidden ? "eye" : "eye.slash",
+                        label: isHidden ? "恢复显示" : "隐藏会话", size: 21, action: onToggleHide)
+        }
+    }
+
+    private var branch: some View {
+        Path { path in
+            path.move(to: CGPoint(x: 16, y: -3))
+            path.addLine(to: CGPoint(x: 16, y: 7))
+            path.addQuadCurve(to: CGPoint(x: 25, y: 16), control: CGPoint(x: 16, y: 16))
+            path.addLine(to: CGPoint(x: 32, y: 16))
+        }
+        .stroke(muted.opacity(0.44), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+        .frame(width: 32, height: PanelStyle.sideHeight)
+        .accessibilityHidden(true)
     }
 }

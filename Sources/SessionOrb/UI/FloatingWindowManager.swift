@@ -5,6 +5,9 @@ import SwiftUI
 private final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    var onDismiss: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) { onDismiss?() }
 }
 
 private final class OrbInteractiveHostingView<Content: View>: NSHostingView<Content> {
@@ -26,7 +29,7 @@ private final class OrbInteractiveHostingView<Content: View>: NSHostingView<Cont
         let hitRect = bounds.insetBy(dx: hitInset, dy: hitInset)
         let area = NSTrackingArea(
             rect: hitRect,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -42,6 +45,11 @@ private final class OrbInteractiveHostingView<Content: View>: NSHostingView<Cont
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         onHoverChanged?(false)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return hypot(local.x - bounds.midX, local.y - bounds.midY) <= OrbView.orbDiameter / 2 + 2 ? self : nil
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -61,8 +69,8 @@ private final class OrbInteractiveHostingView<Content: View>: NSHostingView<Cont
         }
         if didDrag, let last = lastDragScreenPoint {
             onDragDelta?(screenPt.x - last.x, screenPt.y - last.y)
+            lastDragScreenPoint = screenPt
         }
-        lastDragScreenPoint = screenPt
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -117,17 +125,23 @@ public final class FloatingWindowManager: ObservableObject {
 
     private let orbSize = NSSize(width: OrbView.canvasSize, height: OrbView.canvasSize)
     private let orbVisualDiameter: CGFloat = OrbView.orbDiameter
-    private let popoverWidth: CGFloat = 356
+    private let popoverWidth = PanelStyle.width
     private var currentPopoverHeight: CGFloat = 260
 
     private var isOrbHovered = false
-    private var isPopoverHovered = false
     private var isPopoverVisible = false
-    @Published public var isPinned = false
+    @Published public private(set) var isPinned = false {
+        didSet {
+            guard oldValue != isPinned else { return }
+            popoverHostingView.rootView = makePopoverView(height: currentPopoverHeight)
+            updateOrbAppearance()
+            if isPinned { cancelScheduledClose() } else { scheduleClosePopover() }
+        }
+    }
     @Published public var isOrbVisible = true
 
     private var closeWorkItem: DispatchWorkItem?
-    private var hoverWatchTimer: Timer?
+    private var menuTrackingDepth = 0
     private var cancellables: Set<AnyCancellable> = []
 
     private let posXKey = "SessionOrb.orbOriginX"
@@ -143,6 +157,7 @@ public final class FloatingWindowManager: ObservableObject {
         self.onQuit = onQuit
         setupOrbPanel()
         setupPopoverPanel()
+        clampOrbToScreen()
         observeStoreChanges()
     }
 
@@ -153,6 +168,7 @@ public final class FloatingWindowManager: ObservableObject {
 
     public func toggleOrbVisibility() {
         if isOrbVisible {
+            isPinned = false
             hidePopover(immediate: true)
             orbPanel.orderOut(nil)
             isOrbVisible = false
@@ -171,29 +187,34 @@ public final class FloatingWindowManager: ObservableObject {
     }
 
     private func observeStoreChanges() {
-        store.$allSessions
-            .combineLatest(store.$selectedFilter, store.$hiddenSessionIds, store.$showHiddenSessions)
+        let notifications = NotificationCenter.default
+        notifications.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in self?.clampOrbToScreen() }
+            .store(in: &cancellables)
+        notifications.publisher(for: NSMenu.didBeginTrackingNotification)
+            .sink { [weak self] _ in
+                self?.menuTrackingDepth += 1
+                self?.cancelScheduledClose()
+            }
+            .store(in: &cancellables)
+        notifications.publisher(for: NSMenu.didEndTrackingNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.menuTrackingDepth = max(0, self.menuTrackingDepth - 1)
+                self.scheduleClosePopover()
+            }
+            .store(in: &cancellables)
+        store.objectWillChange
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _, _, _ in
+            .sink { [weak self] _ in
+                guard self?.isPopoverVisible == true else { return }
                 self?.updatePopoverHeightIfNeeded()
             }
             .store(in: &cancellables)
     }
 
     private func computePopoverHeight() -> CGFloat {
-        let items = store.filteredSessions
-        let count = items.count
-        let bannerExtra: CGFloat = (store.selectedFilter == .antigravity && !AXSidebarNavigator.hasAccessibilityPermission()) ? 28 : 0
-        if count == 0 {
-            return 146 + bannerExtra
-        }
-        let sideChatCount = items.reduce(0) { $0 + $1.sideChats.count }
-        // Header + filter strip (~76pt) + optional banner + vertical padding (16pt) + parent rows (49pt) + nested side rows (34pt)
-        let rowArea = CGFloat(count) * 49
-            + CGFloat(max(0, count - 1)) * 5
-            + CGFloat(sideChatCount) * 34
-            + 16
-        return min(max(76 + bannerExtra + rowArea, 146 + bannerExtra), 440)
+        PanelStyle.height(items: store.filteredSessions, showBanner: store.showPermissionHint)
     }
 
     private func updatePopoverHeightIfNeeded() {
@@ -208,16 +229,10 @@ public final class FloatingWindowManager: ObservableObject {
         popoverHostingView.frame = NSRect(x: 0, y: 0, width: popoverWidth, height: desired)
 
         if isPopoverVisible {
-            let vf = (currentScreen() ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            var newY = oldFrame.maxY - desired
-            if newY < vf.minY + 10 {
-                newY = vf.minY + 10
-            }
-            if newY + desired > vf.maxY - 10 {
-                newY = vf.maxY - desired - 10
-            }
-            let newFrame = NSRect(x: oldFrame.origin.x, y: round(newY), width: popoverWidth, height: desired)
-            popoverPanel.setFrame(newFrame, display: true)
+            let frame = FloatingGeometry.popoverFrame(near: visibleOrbFrame(), height: desired,
+                                                      in: visibleFrame, anchorTop: oldFrame.maxY)
+            popoverPanel.setFrame(frame, display: true)
+            scheduleClosePopover()
         } else {
             popoverPanel.setContentSize(NSSize(width: popoverWidth, height: desired))
         }
@@ -241,8 +256,10 @@ public final class FloatingWindowManager: ObservableObject {
         panel.ignoresMouseEvents = false
         panel.hidesOnDeactivate = false
 
+        panel.onDismiss = { [weak self] in self?.dismiss() }
         let hosting = OrbInteractiveHostingView(rootView: OrbView(store: store, isHoveredOrPinned: false))
         hosting.frame = NSRect(origin: .zero, size: orbSize)
+        hosting.toolTip = "悬停查看会话，单击固定，拖动可移动悬浮球"
 
         hosting.onHoverChanged = { [weak self] hovered in
             self?.handleOrbHover(hovered)
@@ -270,10 +287,6 @@ public final class FloatingWindowManager: ObservableObject {
             set: { [weak self] newValue in
                 guard let self else { return }
                 self.isPinned = newValue
-                self.updateOrbAppearance()
-                if !newValue && !self.isMouseInsideHoverZone() {
-                    self.scheduleClosePopover()
-                }
             }
         )
 
@@ -285,7 +298,18 @@ public final class FloatingWindowManager: ObservableObject {
                 guard let self else { return }
                 self.jumpService.jump(to: session, useAccessibility: self.store.canUseAccessibility) { [weak self] result in
                     guard let self else { return }
-                    if result == .openedTarget { self.store.markAsRead(session) }
+                    switch result {
+                    case .openedTarget:
+                        self.store.markAsRead(session)
+                    case .activatedApp:
+                        self.store.showNotice("已打开应用，定位会话需辅助功能")
+                    case .notFound:
+                        self.store.showNotice("未找到对应会话，已保留原状态")
+                        return
+                    case .unavailable:
+                        self.store.showNotice("未找到可打开此会话的应用")
+                        return
+                    }
                     if !self.isPinned { self.hidePopover(immediate: true) }
                 }
             },
@@ -313,10 +337,12 @@ public final class FloatingWindowManager: ObservableObject {
         panel.hidesOnDeactivate = false
         panel.alphaValue = 0
 
+        panel.onDismiss = { [weak self] in self?.dismiss() }
         let hosting = PopoverTrackingHostingView(rootView: makePopoverView(height: currentPopoverHeight))
         hosting.frame = NSRect(origin: .zero, size: frame.size)
         hosting.wantsLayer = true
-        hosting.layer?.cornerRadius = 16
+        hosting.layer?.cornerRadius = PanelStyle.corner
+        hosting.layer?.cornerCurve = .continuous
         hosting.layer?.masksToBounds = true
         hosting.onHoverChanged = { [weak self] hovered in
             self?.handlePopoverHover(hovered)
@@ -339,7 +365,6 @@ public final class FloatingWindowManager: ObservableObject {
     }
 
     private func handlePopoverHover(_ hovered: Bool) {
-        isPopoverHovered = hovered
         if hovered {
             cancelScheduledClose()
         } else {
@@ -349,13 +374,16 @@ public final class FloatingWindowManager: ObservableObject {
 
     private func handleOrbClick() {
         if isPopoverVisible && isPinned {
-            isPinned = false
-            hidePopover(immediate: false)
+            dismiss()
         } else {
             isPinned = true
             showPopover()
         }
-        updateOrbAppearance()
+    }
+
+    private func dismiss() {
+        isPinned = false
+        hidePopover(immediate: false)
     }
 
     private func updateOrbAppearance() {
@@ -377,10 +405,7 @@ public final class FloatingWindowManager: ObservableObject {
 
     private func clampOrbToScreen() {
         guard let screen = currentScreen() else { return }
-        let vf = screen.visibleFrame
-        var origin = orbPanel.frame.origin
-        origin.x = min(max(origin.x, vf.minX + 4), vf.maxX - orbSize.width - 4)
-        origin.y = min(max(origin.y, vf.minY + 4), vf.maxY - orbSize.height - 4)
+        let origin = FloatingGeometry.orbOrigin(for: orbPanel.frame, in: screen.visibleFrame)
         orbPanel.setFrameOrigin(origin)
         if isPopoverVisible {
             repositionPopover()
@@ -389,36 +414,42 @@ public final class FloatingWindowManager: ObservableObject {
 
     private func showPopover() {
         cancelScheduledClose()
+        guard isOrbVisible, !isPopoverVisible else { return }
         store.refreshNow()
         updatePopoverHeightIfNeeded()
         repositionPopover()
-
-        if !isPopoverVisible {
-            isPopoverVisible = true
-            popoverPanel.alphaValue = 0
-            popoverPanel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.12
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                popoverPanel.animator().alphaValue = 1
-            }
-            startHoverWatchTimer()
-            updateOrbAppearance()
+        isPopoverVisible = true
+        popoverPanel.alphaValue = 0
+        popoverPanel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            popoverPanel.animator().alphaValue = 1
         }
+        updateOrbAppearance()
     }
 
+    // Rely on tracking areas. Only recheck while the pointer is crossing the small
+    // gap between windows, instead of running a 20 Hz timer while the panel is open.
     private func scheduleClosePopover() {
-        guard !isPinned else { return }
+        guard isPopoverVisible, !isPinned, menuTrackingDepth == 0 else { return }
         cancelScheduledClose()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            if !self.isPinned && !self.isMouseInsideHoverZone() {
+            self.closeWorkItem = nil
+            guard self.isPopoverVisible, !self.isPinned, self.menuTrackingDepth == 0 else { return }
+            let point = NSEvent.mouseLocation
+            let orb = self.visibleOrbFrame()
+            let panel = self.popoverPanel.frame
+            if panel.contains(point) || orb.insetBy(dx: -2, dy: -2).contains(point) { return }
+            if FloatingGeometry.contains(point, orb: orb, popover: panel) {
+                self.scheduleClosePopover()
+            } else {
                 self.hidePopover(immediate: false)
             }
         }
         closeWorkItem = work
-        // Snappy 50ms grace period so cursor leaves -> box vanishes immediately
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11, execute: work)
     }
 
     private func cancelScheduledClose() {
@@ -428,14 +459,12 @@ public final class FloatingWindowManager: ObservableObject {
 
     private func hidePopover(immediate: Bool) {
         cancelScheduledClose()
-        stopHoverWatchTimer()
         guard isPopoverVisible else { return }
         isPopoverVisible = false
-        isPopoverHovered = false
         isOrbHovered = false
         updateOrbAppearance()
 
-        if immediate {
+        if immediate || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             popoverPanel.alphaValue = 0
             popoverPanel.orderOut(nil)
         } else {
@@ -451,84 +480,19 @@ public final class FloatingWindowManager: ObservableObject {
         }
     }
 
-    private func startHoverWatchTimer() {
-        stopHoverWatchTimer()
-        hoverWatchTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self, self.isPopoverVisible, !self.isPinned else { return }
-            if !self.isMouseInsideHoverZone() && self.closeWorkItem == nil {
-                self.scheduleClosePopover()
-            }
-        }
-        RunLoop.main.add(hoverWatchTimer!, forMode: .common)
-    }
-
-    private func stopHoverWatchTimer() {
-        hoverWatchTimer?.invalidate()
-        hoverWatchTimer = nil
-    }
-
-    /// Exact hover zone: visible orb circle + popover frame + narrow bridge connecting them.
-    /// No bloated outer padding so leaving the orb or card triggers instant collapse.
-    private func isMouseInsideHoverZone() -> Bool {
-        let pt = NSEvent.mouseLocation
-        let orbVisualRect = visibleOrbFrame()
-        let popRect = popoverPanel.frame
-
-        if orbVisualRect.insetBy(dx: -3, dy: -3).contains(pt) || popRect.contains(pt) {
-            return true
-        }
-
-        // Narrow bridge strictly in the gap between visible orb and popover
-        let bridgeMinX = min(orbVisualRect.maxX, popRect.maxX) - 2
-        let bridgeMaxX = max(orbVisualRect.minX, popRect.minX) + 2
-        if bridgeMaxX > bridgeMinX {
-            let bridgeRect = NSRect(
-                x: bridgeMinX,
-                y: orbVisualRect.minY - 6,
-                width: bridgeMaxX - bridgeMinX,
-                height: orbVisualRect.height + 12
-            )
-            if bridgeRect.contains(pt) {
-                return true
-            }
-        }
-        return false
-    }
-
     private func visibleOrbFrame() -> NSRect {
         let f = orbPanel.frame
         let inset = (orbSize.width - orbVisualDiameter) / 2
         return f.insetBy(dx: inset, dy: inset)
     }
 
+    private var visibleFrame: NSRect {
+        (currentScreen() ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
     private func repositionPopover() {
-        let orbFrame = visibleOrbFrame()
-        let screen = currentScreen() ?? NSScreen.main
-        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let gap: CGFloat = 8
-        let openLeft = orbFrame.midX > vf.midX
-
-        var x = openLeft
-            ? orbFrame.minX - popoverWidth - gap
-            : orbFrame.maxX + gap
-
-        if x < vf.minX + 8 {
-            x = orbFrame.maxX + gap
-        }
-        if x + popoverWidth > vf.maxX - 8 {
-            x = vf.maxX - popoverWidth - 8
-        }
-
-        var y = orbFrame.midY - currentPopoverHeight / 2
-        if y + currentPopoverHeight > vf.maxY - 10 {
-            y = vf.maxY - currentPopoverHeight - 10
-        }
-        if y < vf.minY + 10 {
-            y = vf.minY + 10
-        }
-
-        popoverPanel.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+        let frame = FloatingGeometry.popoverFrame(near: visibleOrbFrame(), height: currentPopoverHeight, in: visibleFrame)
+        popoverPanel.setFrame(frame, display: true)
     }
 
     private func currentScreen() -> NSScreen? {

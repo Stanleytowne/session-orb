@@ -1,11 +1,22 @@
 import SwiftUI
 
+extension SessionStatus {
+    var orbPalette: OrbPalette {
+        switch self {
+        case .waitingApproval: return OrbPalette(0xFFE39B, 0xF59020, 0xC64A07)
+        case .running: return .ocean
+        case .unread: return OrbPalette(0x91FFE2, 0x06B585, 0x006754)
+        case .error: return OrbPalette(0xFFBEB3, 0xF25755, 0xA41C42)
+        case .done: return OrbPalette(0xDEFFF8, 0x6EABA5, 0x3F686E)
+        case .idle: return OrbPalette(0xF4F7FF, 0xA1ACBC, 0x526177)
+        }
+    }
+}
+
 public struct OrbView: View {
     @ObservedObject var store: SessionStore
     let isHoveredOrPinned: Bool
-
-    @State private var spinAngle: Double = 0
-    @State private var pulseOpacity: Double = 0.45
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public static let orbDiameter: CGFloat = 36
     public static let canvasSize: CGFloat = 68
@@ -15,183 +26,75 @@ public struct OrbView: View {
         self.isHoveredOrPinned = isHoveredOrPinned
     }
 
-    private var status: SessionStatus {
-        store.aggregateStatus
-    }
-
-    private var badgeCount: Int {
-        if store.waitingCount > 0 { return store.waitingCount }
-        if store.runningCount > 0 { return store.runningCount }
-        if store.unreadCount > 0 { return store.unreadCount }
-        return 0
-    }
-
-    private var restingOpacity: Double {
-        if isHoveredOrPinned || status.needsAttention {
-            return 1.0
+    private var count: Int {
+        switch store.aggregateStatus {
+        case .waitingApproval: return store.waitingCount
+        case .running: return store.runningCount
+        case .unread: return store.unreadCount
+        default: return 0
         }
-        return 0.88
     }
 
     public var body: some View {
+        let status = store.aggregateStatus
+        let palette = status.orbPalette
         ZStack {
-            // Soft ambient aura when waiting, running, or freshly completed unread
-            if status == .waitingApproval || status == .running || status == .unread {
-                Circle()
-                    .fill(status.color.opacity(status == .unread ? 0.24 : pulseOpacity * 0.34))
-                    .frame(width: 46, height: 46)
-                    .blur(radius: 5)
+            OrbArtwork(palette: palette, size: Self.orbDiameter)
+                .shadow(color: palette.shade.opacity(status.needsAttention ? 0.33 : 0.15), radius: 5, y: 3)
+                .shadow(color: .black.opacity(0.16), radius: 1, y: 1)
+            if status == .running && !reduceMotion {
+                OrbitLight().frame(width: Self.orbDiameter, height: Self.orbDiameter).allowsHitTesting(false)
             }
-
-            // Adaptive Liquid Glass sphere:
-            // Uses a circularly masked behind-window frosted material so it naturally looks
-            // bright frosted glass on white pages and smoked dark glass on dark apps.
-            ZStack {
-                VisualEffectView(
-                    material: .popover,
-                    blendingMode: .behindWindow,
-                    cornerRadius: Self.orbDiameter / 2,
-                    circularMask: true
-                )
-                .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-
-                // Subtle adaptive glass tint for gentle depth without turning into a heavy black blob
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                Color.white.opacity(0.28),
-                                Color.white.opacity(0.06),
-                                Color.black.opacity(0.08)
-                            ],
-                            center: .init(x: 0.32, y: 0.26),
-                            startRadius: 1,
-                            endRadius: 20
-                        )
-                    )
-                    .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-
-                // Top specular glass highlight
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isHoveredOrPinned ? 0.50 : 0.36),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .center
-                        )
-                    )
-                    .frame(width: Self.orbDiameter - 2, height: Self.orbDiameter - 2)
-
-                // Dual-contrast Apple bezel:
-                // 1) Inner luminous white rim (pops cleanly on dark backgrounds)
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isHoveredOrPinned ? 0.85 : 0.65),
-                                Color.white.opacity(0.18)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.0
-                    )
-                    .frame(width: Self.orbDiameter - 1, height: Self.orbDiameter - 1)
-
-                // 2) Crisp ultra-thin outer dark hairline (razor-sharp edge on pure white backgrounds)
-                Circle()
-                    .strokeBorder(
-                        (status.isActive || status == .unread) ? status.color.opacity(0.55) : Color.black.opacity(0.16),
-                        lineWidth: 0.6
-                    )
-                    .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-
-                // Sleek animated progress arc when running or waiting
-                if status == .running || status == .waitingApproval {
-                    Circle()
-                        .trim(from: 0.0, to: status == .waitingApproval ? 0.78 : 0.38)
-                        .stroke(
-                            AngularGradient(
-                                colors: [status.color.opacity(0.0), status.color],
-                                center: .center
-                            ),
-                            style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
-                        )
-                        .frame(width: Self.orbDiameter - 3, height: Self.orbDiameter - 3)
-                        .rotationEffect(.degrees(spinAngle))
+            Group {
+                if count > 0 {
+                    Text(count > 99 ? "99+" : String(count))
+                        .font(.system(size: count > 99 ? 12 : (count > 9 ? 14 : 17), weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                } else if status == .idle {
+                    Circle().strokeBorder(.white, lineWidth: 1.8).frame(width: 9, height: 9)
+                } else {
+                    Image(systemName: status == .error ? "exclamationmark" : "checkmark")
+                        .font(.system(size: 14, weight: .bold))
                 }
-
-                // Minimalist center status dot
-                Circle()
-                    .fill(coreColor)
-                    .frame(width: coreDiameter, height: coreDiameter)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.6)
-                    )
-                    .shadow(color: coreColor.opacity(0.45), radius: status.isActive ? 4 : 2)
             }
-            // Soft unclipped shadow: 16pt transparent margin all around -> zero square cutoff
-            .shadow(color: Color.black.opacity(0.18), radius: 5, x: 0, y: 2)
-
-            // Compact corner badge only when actively waiting or running
-            if badgeCount > 0 {
-                Text("\(min(badgeCount, 9))")
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .foregroundColor(.white)
-                    .frame(minWidth: 15, minHeight: 15)
-                    .padding(.horizontal, badgeCount > 9 ? 3 : 0)
-                    .background(status.color)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.white.opacity(0.75), lineWidth: 1)
-                    )
-                    .shadow(color: Color.black.opacity(0.20), radius: 2, x: 0, y: 1)
-                    .offset(x: 13, y: -13)
-            }
+            .foregroundStyle(.white)
+            .shadow(color: palette.shade.opacity(0.6), radius: 1, y: 0.6)
+            .offset(y: -0.5)
         }
         .frame(width: Self.canvasSize, height: Self.canvasSize)
-        .scaleEffect(isHoveredOrPinned ? 1.05 : 1.0)
-        .opacity(restingOpacity)
-        .animation(.easeOut(duration: 0.14), value: isHoveredOrPinned)
-        .onAppear { startAnimations() }
-        .onChange(of: status) { _, _ in startAnimations() }
+        .scaleEffect(isHoveredOrPinned && !reduceMotion ? 1.06 : 1)
+        .opacity(isHoveredOrPinned || status.needsAttention ? 1 : 0.86)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHoveredOrPinned)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("SessionOrb，\(store.activeSummaryText)")
+    }
+}
+
+/// Animate the small highlight on the compositor without a SwiftUI timer or body invalidations.
+private struct OrbitLight: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 36, height: 36))
+        view.wantsLayer = true
+        let track = CALayer()
+        track.frame = view.bounds
+        let moon = CALayer()
+        moon.frame = CGRect(x: 16.4, y: 31.9, width: 3.2, height: 3.2)
+        moon.cornerRadius = 1.6
+        moon.backgroundColor = NSColor.white.cgColor
+        moon.shadowRadius = 2
+        moon.shadowColor = NSColor.white.cgColor
+        moon.shadowOffset = .zero
+        moon.shadowOpacity = 1
+        track.addSublayer(moon)
+        view.layer?.addSublayer(track)
+        let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
+        rotation.fromValue = 0
+        rotation.toValue = -2 * Double.pi
+        rotation.duration = 3.2
+        rotation.repeatCount = .infinity
+        track.add(rotation, forKey: "orbit")
+        return view
     }
 
-    private var coreColor: Color {
-        switch status {
-        case .waitingApproval, .running, .unread, .error, .done:
-            return status.color
-        case .idle:
-            return Color(red: 0.45, green: 0.50, blue: 0.58)
-        }
-    }
-
-    private var coreDiameter: CGFloat {
-        switch status {
-        case .waitingApproval: return 10
-        case .running: return 9.5
-        case .unread: return 9.5
-        case .error: return 9.5
-        case .done: return 8.0
-        case .idle: return 7.5
-        }
-    }
-
-    private func startAnimations() {
-        spinAngle = 0
-        pulseOpacity = 0.45
-        if status == .running || status == .waitingApproval {
-            withAnimation(.linear(duration: status == .running ? 1.5 : 2.8).repeatForever(autoreverses: false)) {
-                spinAngle = 360
-            }
-            withAnimation(.easeInOut(duration: status == .waitingApproval ? 0.95 : 1.6).repeatForever(autoreverses: true)) {
-                pulseOpacity = 0.92
-            }
-        }
-    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
