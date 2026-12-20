@@ -25,6 +25,7 @@ public struct CodexLiveThreadState: Equatable {
     public let status: SessionStatus
     public let detail: String?
     public let lastEventAt: Date
+    var expired = false
 
     public init(status: SessionStatus, detail: String?, lastEventAt: Date) {
         self.status = status
@@ -42,9 +43,16 @@ public final class CodexDesktopLogReader {
     private static let waitingSilenceTimeout: TimeInterval = 7200  // 2 h for unanswered user questions
 
     private struct CachedFileEvents {
-        let size: UInt64
-        let mtime: Date
+        let stamp: FileStamp
+        let suffix: Data
+        let partialLine: Data
         let events: [CodexLogEvent]
+    }
+
+    struct Snapshot {
+        let launchId: String?
+        let isRunning: Bool
+        let states: [String: CodexLiveThreadState]
     }
 
     private let logsRoot: String
@@ -63,19 +71,23 @@ public final class CodexDesktopLogReader {
     }
 
     public func readLiveStates(now: Date = Date()) -> [String: CodexLiveThreadState] {
+        readSnapshot(now: now).states
+    }
+
+    func readSnapshot(now: Date) -> Snapshot {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         let logFiles = discoverLatestSessionLogFiles(now: now)
-        guard !logFiles.isEmpty else { return [:] }
-
-        var allEvents: [CodexLogEvent] = []
-        for path in logFiles {
-            allEvents.append(contentsOf: readEvents(fromFile: path))
+        fileCache = fileCache.filter { logFiles.contains($0.key) }
+        let events = logFiles.flatMap { readEvents(fromFile: $0) }
+        let running = isAppRunningProvider()
+        let launchId = logFiles.first.flatMap {
+            Self.extractSessionUUID(fromFileName: URL(fileURLWithPath: $0).lastPathComponent)
         }
-        guard !allEvents.isEmpty else { return [:] }
-
-        return Self.reduceStates(
-            events: allEvents,
-            now: now,
-            isAppRunning: isAppRunningProvider()
+        return Snapshot(
+            launchId: launchId,
+            isRunning: running,
+            states: Self.reduceStates(events: events, now: now, isAppRunning: running)
         )
     }
 
@@ -138,42 +150,49 @@ public final class CodexDesktopLogReader {
         return Array(filesWithMeta.prefix(6).map(\.path))
     }
 
+    // Re-read a small overlap on append so a truncate-and-regrow cannot inherit an
+    // obsolete turn. An unfinished line is kept as bytes until its newline arrives.
     private func readEvents(fromFile path: String) -> [CodexLogEvent] {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = (attrs[.size] as? NSNumber)?.uint64Value,
-              let mtime = attrs[.modificationDate] as? Date else {
-            return []
-        }
-
-        cacheLock.lock()
-        if let cached = fileCache[path], cached.size == size, cached.mtime == mtime {
-            cacheLock.unlock()
-            return cached.events
-        }
-        cacheLock.unlock()
-
+        guard let stamp = FileStamp(path) else { return [] }
+        let cached = fileCache[path]
+        if let cached, cached.stamp == stamp { return cached.events }
         guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
         defer { try? handle.close() }
 
-        let readBytes = min(size, Self.maxTailBytes)
-        if size > readBytes {
-            try? handle.seek(toOffset: size - readBytes)
-        }
-        guard let data = try? handle.readToEnd(),
-              let text = String(data: data, encoding: .utf8) else {
+        var events: [CodexLogEvent] = []
+        var chunk = Data()
+        var offset = stamp.size - min(stamp.size, Self.maxTailBytes)
+        do {
+            if let cached, cached.stamp.inode == stamp.inode,
+               cached.stamp.size < stamp.size, stamp.size - cached.stamp.size < Self.maxTailBytes,
+               !cached.suffix.isEmpty {
+                try handle.seek(toOffset: cached.stamp.size - UInt64(cached.suffix.count))
+                if try handle.read(upToCount: cached.suffix.count) == cached.suffix {
+                    offset = cached.stamp.size
+                    chunk = cached.partialLine
+                    events = cached.events
+                }
+            }
+            try handle.seek(toOffset: offset)
+            let length = Int(stamp.size - offset)
+            guard let data = try handle.read(upToCount: length), data.count == length else { return [] }
+            chunk.append(data)
+            let suffixLength = min(Int(stamp.size), 64)
+            try handle.seek(toOffset: stamp.size - UInt64(suffixLength))
+            let suffix = try handle.read(upToCount: suffixLength) ?? Data()
+            let split = chunk.lastIndex(of: 10).map { $0 + 1 } ?? chunk.startIndex
+            if split > chunk.startIndex {
+                let text = String(decoding: chunk[..<split], as: UTF8.self)
+                events.append(contentsOf: Self.parseLogEvents(from: text))
+            }
+            // Keep memory bounded even when a client runs for days.
+            let partial = Data(chunk[split...].suffix(128 * 1024))
+            if events.count > 2048 { events = Array(events.suffix(2048)) }
+            fileCache[path] = CachedFileEvents(stamp: stamp, suffix: suffix, partialLine: partial, events: events)
+            return events
+        } catch {
             return []
         }
-
-        let parsed = Self.parseLogEvents(from: text)
-
-        cacheLock.lock()
-        fileCache[path] = CachedFileEvents(size: size, mtime: mtime, events: parsed)
-        if fileCache.count > 24 {
-            fileCache.removeAll()
-        }
-        cacheLock.unlock()
-
-        return parsed
     }
 
     /// Extracts all lifecycle events from a Codex Desktop log text chunk.
@@ -184,13 +203,13 @@ public final class CodexDesktopLogReader {
         let fallbackFormatter = ISO8601DateFormatter()
         fallbackFormatter.formatOptions = [.withInternetDateTime]
 
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            // Fast pre-filter before any timestamp or regex work
-            let isHostManager = rawLine.contains("[host-app-server-manager]")
-            let isNotification = rawLine.contains("[desktop-notifications]")
-            guard isHostManager || isNotification else { continue }
+        for bytes in text.utf8.split(separator: 10) {
+            let line = String(decoding: bytes, as: UTF8.self)
+            let isHostManager = line.contains("[host-app-server-manager]")
+            let isNotification = line.contains("[desktop-notifications]")
+            guard (isHostManager && (line.contains("Reasoning summary") || line.contains("Sending turn interrupt")))
+                || isNotification else { continue }
 
-            let line = String(rawLine)
             guard let spaceIdx = line.firstIndex(of: " ") else { continue }
             let tsStr = String(line[..<spaceIdx])
             guard let ts = formatter.date(from: tsStr) ?? fallbackFormatter.date(from: tsStr) else {
@@ -290,35 +309,16 @@ public final class CodexDesktopLogReader {
         }
 
         // Apply staleness & app-liveness safety guards so nothing gets stuck as a ghost running item
-        var finalized: [String: CodexLiveThreadState] = [:]
-        for (tid, st) in stateByThread {
-            let age = now.timeIntervalSince(st.lastEventAt)
-            switch st.status {
-            case .running:
-                if !isAppRunning || age > runningSilenceTimeout {
-                    finalized[tid] = CodexLiveThreadState(
-                        status: age < 7200 ? .done : .idle,
-                        detail: nil,
-                        lastEventAt: st.lastEventAt
-                    )
-                } else {
-                    finalized[tid] = st
-                }
-            case .waitingApproval:
-                if !isAppRunning || age > waitingSilenceTimeout {
-                    finalized[tid] = CodexLiveThreadState(
-                        status: age < 7200 ? .done : .idle,
-                        detail: nil,
-                        lastEventAt: st.lastEventAt
-                    )
-                } else {
-                    finalized[tid] = st
-                }
-            default:
-                finalized[tid] = st
-            }
+        return stateByThread.mapValues { state in
+            let age = now.timeIntervalSince(state.lastEventAt)
+            let timeout = state.status == .waitingApproval ? waitingSilenceTimeout : runningSilenceTimeout
+            guard state.status.isActive, !isAppRunning || age > timeout else { return state }
+            var inactive = CodexLiveThreadState(
+                status: age < 7200 ? .done : .idle, detail: nil, lastEventAt: state.lastEventAt
+            )
+            inactive.expired = true
+            return inactive
         }
-        return finalized
     }
 
     private static func extractSessionUUID(fromFileName name: String) -> String? {

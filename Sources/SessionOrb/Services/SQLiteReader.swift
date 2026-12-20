@@ -6,10 +6,8 @@ import SQLite3
 ///
 /// Strategy:
 /// 1. Try opening directly in read-only URI mode (`mode=ro`) and probe with a lightweight query.
-/// 2. If SQLite refuses WAL read-only access (SQLITE_CANTOPEN / SQLITE_BUSY / SQLITE_LOCKED),
-///    copy the `.db` + `-wal` + `-shm` files to a private temp snapshot directory and open the
-///    snapshot read-write so SQLite can replay the live WAL without touching the host app's files.
-/// 3. Final fallback: open original with `immutable=1`.
+/// 2. If a WAL database is closed and has no sidecars, read the main file for this poll.
+/// 3. Otherwise recover committed WAL frames in a private copy, never in the source database.
 public final class SQLiteReader {
     private var db: OpaquePointer?
     private var tempDir: URL?
@@ -18,10 +16,8 @@ public final class SQLiteReader {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
 
         if immutable {
-            guard let handle = Self.openURI(path: path, immutable: true),
-                  Self.probe(handle) else {
-                return nil
-            }
+            guard let handle = Self.openURI(path: path, immutable: true) else { return nil }
+            guard Self.probe(handle) else { sqlite3_close(handle); return nil }
             self.db = handle
             return
         }
@@ -35,7 +31,18 @@ public final class SQLiteReader {
             sqlite3_close(handle)
         }
 
-        // 2. WAL-safe private snapshot copy (sees live uncommitted -wal rows!)
+        // A closed WAL database often refuses mode=ro when the shared-memory file
+        // has been removed. Avoid copying the entire database on every refresh.
+        if !FileManager.default.fileExists(atPath: path + "-wal"),
+           !FileManager.default.fileExists(atPath: path + "-journal"),
+           let handle = Self.openURI(path: path, immutable: true) {
+            if Self.probe(handle) {
+                self.db = handle
+                return
+            }
+            sqlite3_close(handle)
+        }
+
         if let (snapshotDir, handle) = Self.openViaSnapshotCopy(path: path) {
             if Self.probe(handle) {
                 self.tempDir = snapshotDir
@@ -44,15 +51,6 @@ public final class SQLiteReader {
             }
             sqlite3_close(handle)
             try? FileManager.default.removeItem(at: snapshotDir)
-        }
-
-        // 3. Final fallback: immutable read of main DB file
-        if let handle = Self.openURI(path: path, immutable: true) {
-            if Self.probe(handle) {
-                self.db = handle
-                return
-            }
-            sqlite3_close(handle)
         }
 
         return nil
@@ -111,14 +109,15 @@ public final class SQLiteReader {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent("sessionorb-sql-\(UUID().uuidString)", isDirectory: true)
         do {
-            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let dstDB = tempDir.appendingPathComponent("snapshot.db")
             try fm.copyItem(atPath: path, toPath: dstDB.path)
 
-            for suffix in ["-wal", "-shm"] {
+            // SQLite rebuilds the transient shared-memory index from the WAL.
+            for suffix in ["-wal", "-journal"] {
                 let sidecar = path + suffix
                 if fm.fileExists(atPath: sidecar) {
-                    try? fm.copyItem(atPath: sidecar, toPath: dstDB.path + suffix)
+                    try fm.copyItem(atPath: sidecar, toPath: dstDB.path + suffix)
                 }
             }
 

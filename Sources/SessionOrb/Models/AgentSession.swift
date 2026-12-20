@@ -18,13 +18,9 @@ public enum SessionSource: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    public var shortBadge: String {
-        switch self {
-        case .codex: return "CX"
-        case .antigravity: return "AG"
-        case .deepseekHarness: return "DS"
-        case .custom: return "AI"
-        }
+    /// Keep persisted row IDs consistent across file adapters and hooks.
+    func sessionID(_ rawID: String) -> String {
+        "\(self == .deepseekHarness ? "dsh" : rawValue):\(rawID)"
     }
 
     public var accentColor: Color {
@@ -62,7 +58,7 @@ public enum SessionStatus: String, Codable, Comparable {
 
     public var label: String {
         switch self {
-        case .waitingApproval: return "等待允许"
+        case .waitingApproval: return "待确认"
         case .running: return "运行中"
         case .unread: return "待查收"
         case .error: return "出错"
@@ -115,6 +111,8 @@ public struct AgentSession: Identifiable, Equatable {
     public var jumpTarget: JumpTarget
     public var parentSessionId: String?
     public var sideChats: [AgentSession]
+    /// A native read receipt, explicit interruption or lost signal must not create a new badge.
+    var canInferUnread = true
 
     public init(
         id: String,
@@ -150,18 +148,23 @@ public struct AgentSession: Identifiable, Equatable {
 
     /// Highest-priority status considering both this session and any nested side chats.
     public var effectiveStatus: SessionStatus {
-        let all = [status] + sideChats.map(\.status)
-        return all.min() ?? status
+        sideChats.reduce(status) { min($0, $1.status) }
     }
 
     /// Most recent activity timestamp across this session and its nested side chats.
     public var effectiveUpdatedAt: Date {
-        ([updatedAt] + sideChats.map(\.updatedAt)).max() ?? updatedAt
+        sideChats.reduce(updatedAt) { max($0, $1.updatedAt) }
     }
 
     public var relativeTimeText: String {
-        let delta = max(0, Int(Date().timeIntervalSince(updatedAt)))
-        if delta < 45 { return "刚刚" }
+        relativeTime(at: Date())
+    }
+
+    func relativeTime(at now: Date) -> String {
+        let age = now.timeIntervalSince(updatedAt)
+        guard age.isFinite, age < Double(Int.max) else { return "更早" }
+        if age < 60 { return "刚刚" }
+        let delta = Int(age)
         if delta < 3600 { return "\(delta / 60)分钟前" }
         if delta < 86400 { return "\(delta / 3600)小时前" }
         let days = delta / 86400
@@ -178,8 +181,8 @@ public struct AgentSession: Identifiable, Equatable {
             .first
             .map(String.init) ?? ""
         let trimmed = firstLine
-            .replacingOccurrences(of: "#", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
         guard !trimmed.isEmpty else { return fallback }
         if trimmed.count > 64 {
             return String(trimmed.prefix(63)) + "…"

@@ -14,95 +14,94 @@ public final class CodexAdapter: SessionAdapter {
     }
 
     public func fetchSessions(limit: Int = 20) -> [AgentSession] {
+        guard limit > 0 else { return [] }
         let now = Date()
-        let globalMeta = loadGlobalStateMetadata()
-        let liveLogStates = logReader.readLiveStates(now: now)
-
+        let catalog = SQLiteReader(path: codexRoot + "/sqlite/codex.db")
+        let globalMeta = loadGlobalStateMetadata(includeLegacyTitles: catalog == nil)
+        let logs = logReader.readSnapshot(now: now)
+        let local = SQLiteReader(path: codexRoot + "/state_5.sqlite")
+        let active = activeTurns(in: catalog, logs: logs, now: now)
+        let receipts = readReceipts(in: local)
+        let unread = globalMeta.unreadThreadIds.union(receipts.unread)
         var sessionsById: [String: AgentSession] = [:]
 
-        // 1. Unified catalog from ~/.codex/sqlite/codex.db (authoritative clean titles + remote/local hosts)
-        for session in fetchCatalogSessions(limit: max(limit, 30), meta: globalMeta, now: now) {
-            sessionsById[session.rawId] = session
+        // A thread can be mirrored by SSH and remote control. SQL returns the newest
+        // observation first, with a deterministic preference on timestamp ties.
+        let catalogRows = fetchCatalogSessions(reader: catalog, limit: max(limit, 30), meta: globalMeta, now: now)
+        for row in catalogRows where sessionsById[row.rawId] == nil {
+            sessionsById[row.rawId] = row
         }
 
-        // 2. Local sessions & attached side chats from ~/.codex/state_5.sqlite
-        for localSession in fetchLocalSessions(limit: limit, now: now) {
-            if let existing = sessionsById[localSession.rawId] {
-                var merged = existing
-                // Prefer catalog display_title when present, otherwise local title
-                if merged.title.isEmpty {
-                    merged.title = localSession.title
+        var nestedIDs = Set<String>()
+        for var row in fetchLocalSessions(reader: local, limit: limit, now: now) {
+            nestedIDs.formUnion(row.sideChats.map(\.rawId))
+            if let known = sessionsById[row.rawId] {
+                if !known.title.isEmpty && known.title != known.subtitle { row.title = known.title }
+                row.updatedAt = max(row.updatedAt, known.updatedAt)
+            }
+            sessionsById[row.rawId] = row
+        }
+
+        for row in buildGlobalStateRemoteSessions(meta: globalMeta, limit: limit, now: now) {
+            if var known = sessionsById[row.rawId] {
+                // Old assignments must never change the destination of a catalog entry.
+                if known.isRemote, row.updatedAt > known.updatedAt {
+                    known.updatedAt = row.updatedAt
+                    known.status = row.status
+                    known.detail = row.detail
+                    sessionsById[row.rawId] = known
                 }
-                if localSession.updatedAt > merged.updatedAt {
-                    merged.updatedAt = localSession.updatedAt
-                }
-                if localSession.status.isActive || !merged.status.isActive {
-                    merged.status = localSession.status
-                    merged.detail = localSession.detail
-                }
-                if !localSession.sideChats.isEmpty {
-                    merged.sideChats = localSession.sideChats
-                }
-                sessionsById[localSession.rawId] = merged
             } else {
-                sessionsById[localSession.rawId] = localSession
+                sessionsById[row.rawId] = row
             }
         }
+        for id in nestedIDs { sessionsById[id] = nil }
 
-        // 3. Fallback remote sessions from ~/.codex/.codex-global-state.sqlite (for older Codex versions without codex.db)
-        for remoteSession in buildGlobalStateRemoteSessions(meta: globalMeta, limit: limit, now: now) {
-            if let existing = sessionsById[remoteSession.rawId] {
-                var merged = existing
-                if remoteSession.updatedAt > merged.updatedAt {
-                    merged.updatedAt = remoteSession.updatedAt
-                }
-                if remoteSession.isRemote && !merged.isRemote {
-                    merged.isRemote = true
-                    merged.remoteHostLabel = remoteSession.remoteHostLabel
-                    merged.jumpTarget = remoteSession.jumpTarget
-                }
-                sessionsById[remoteSession.rawId] = merged
-            } else {
-                sessionsById[remoteSession.rawId] = remoteSession
+        func resolve(_ item: AgentSession) -> AgentSession {
+            var row = item
+            let id = item.rawId
+            let live = logs.states[id]
+            if let live {
+                row = applyLiveLogState(live, to: item, userActivityDate: globalMeta.userActivityDates[id], now: now)
             }
+            // A current-launch turn can remain active throughout a long silent tool call.
+            // Keep explicit questions, interrupts and completions newer than the start.
+            let newestEvent = live.flatMap { $0.expired ? nil : $0.lastEventAt }
+            if let start = active[id], row.status != .waitingApproval, row.status != .error,
+               start > (newestEvent ?? .distantPast) {
+                row.status = .running
+                row.updatedAt = max(row.updatedAt, start)
+                row.detail = row.isRemote ? "远程运行中" : "运行中"
+                row.canInferUnread = true
+            }
+            if receipts.read.contains(id) || row.detail == "已中止" { row.canInferUnread = false }
+            return applyNativeUnreadIfEligible(row, unreadIds: unread, now: now)
         }
 
-        // 4. Overlay authoritative real-time turn lifecycle state from Codex Desktop local logs
-        //    and native unread receipts from Codex global state / state_5.sqlite
-        let nativeUnreadIds = globalMeta.unreadThreadIds.union(loadLocalUnreadReceiptIds())
-        for (rawId, var session) in sessionsById {
-            if let live = liveLogStates[rawId] {
-                session = applyLiveLogState(
-                    live,
-                    to: session,
-                    userActivityDate: globalMeta.userActivityDates[rawId],
-                    now: now
-                )
-            }
-            session = applyNativeUnreadIfEligible(session, unreadIds: nativeUnreadIds, now: now)
+        let rows = sessionsById.values.map { item in
+            var row = resolve(item)
+            row.sideChats = item.sideChats.map(resolve).sorted(by: AgentSession.sortOrder)
+            return row
+        }.sorted(by: AgentSession.sortOrder)
+        return Array(rows.prefix(max(limit, rows.filter { $0.effectiveStatus.needsAttention }.count)))
+    }
 
-            if !session.sideChats.isEmpty {
-                session.sideChats = session.sideChats.map { child in
-                    var updatedChild = child
-                    if let live = liveLogStates[child.rawId] {
-                        updatedChild = applyLiveLogState(
-                            live,
-                            to: updatedChild,
-                            userActivityDate: globalMeta.userActivityDates[child.rawId],
-                            now: now
-                        )
-                    }
-                    return applyNativeUnreadIfEligible(updatedChild, unreadIds: nativeUnreadIds, now: now)
-                }
-                session.sideChats.sort(by: AgentSession.sortOrder)
-            }
-            sessionsById[rawId] = session
+    private func activeTurns(
+        in reader: SQLiteReader?, logs: CodexDesktopLogReader.Snapshot, now: Date
+    ) -> [String: Date] {
+        guard logs.isRunning else { return [:] }
+        var active: [String: Date] = [:]
+        reader?.query("SELECT thread_id, launch_id, observed_at_ms FROM active_chat_turns;") { stmt in
+            guard let id = SQLiteReader.string(stmt, 0), let launch = SQLiteReader.string(stmt, 1) else { return }
+            let date = Date(timeIntervalSince1970: SQLiteReader.double(stmt, 2) / 1000)
+            let age = now.timeIntervalSince(date)
+            guard age >= -60, age <= 86400 else { return }
+            if let launchId = logs.launchId {
+                guard launchId == launch else { return }
+            } else if age > 600 { return }
+            active[id] = max(active[id] ?? .distantPast, date)
         }
-
-        return Array(sessionsById.values)
-            .sorted(by: AgentSession.sortOrder)
-            .prefix(limit)
-            .map { $0 }
+        return active
     }
 
     private func applyLiveLogState(
@@ -112,6 +111,7 @@ public final class CodexAdapter: SessionAdapter {
         now: Date
     ) -> AgentSession {
         var updated = session
+        if live.expired, session.status.isActive { return updated }
         if live.lastEventAt > updated.updatedAt {
             updated.updatedAt = live.lastEventAt
         }
@@ -136,11 +136,13 @@ public final class CodexAdapter: SessionAdapter {
                 let age = now.timeIntervalSince(updated.updatedAt)
                 updated.status = age < 7200 ? .done : .idle
                 updated.detail = live.detail
+                updated.canInferUnread = !live.expired
             }
         case .idle, .error, .unread:
             if updated.isRemote {
                 updated.status = live.status
                 updated.detail = live.detail
+                updated.canInferUnread = !live.expired
             }
         }
         return updated
@@ -162,37 +164,40 @@ public final class CodexAdapter: SessionAdapter {
         return copy
     }
 
-    private func loadLocalUnreadReceiptIds() -> Set<String> {
-        let dbPath = codexRoot + "/state_5.sqlite"
-        guard let reader = SQLiteReader(path: dbPath) else { return [] }
-        var ids: Set<String> = []
-        reader.query("SELECT thread_id FROM thread_read_receipts WHERE first_unread_turn IS NOT NULL AND first_unread_turn != '';") { stmt in
-            if let tid = SQLiteReader.string(stmt, 0), !tid.isEmpty {
-                ids.insert(tid)
+    private func readReceipts(in reader: SQLiteReader?) -> (read: Set<String>, unread: Set<String>) {
+        var read = Set<String>()
+        var unread = Set<String>()
+        reader?.query("SELECT thread_id, first_unread_turn FROM thread_read_receipts;") { stmt in
+            guard let id = SQLiteReader.string(stmt, 0) else { return }
+            if let turn = SQLiteReader.string(stmt, 1), !turn.isEmpty {
+                unread.insert(id)
+            } else {
+                read.insert(id)
             }
         }
-        return ids
+        return (read, unread)
     }
 
     // MARK: - Source 1: ~/.codex/sqlite/codex.db (local_thread_catalog)
 
     private func fetchCatalogSessions(
+        reader: SQLiteReader?,
         limit: Int,
         meta: GlobalStateMetadata,
         now: Date
     ) -> [AgentSession] {
-        let catalogDbPath = codexRoot + "/sqlite/codex.db"
-        guard let reader = SQLiteReader(path: catalogDbPath) else { return [] }
+        guard let reader else { return [] }
 
         let sql = """
         SELECT c.host_id, c.thread_id, c.display_title, c.source_updated_at, c.source_recency_at,
-               c.cwd, c.project_id, c.source_kind, h.host_kind
+               c.cwd, c.project_id
         FROM local_thread_catalog c
         LEFT JOIN local_thread_catalog_hosts h ON h.host_id = c.host_id
         WHERE c.missing_candidate = 0
           AND COALESCE(h.host_kind, CASE WHEN c.host_id LIKE 'chatgpt:%' THEN 'chatgpt' ELSE 'local' END) != 'chatgpt'
           AND COALESCE(c.source_kind, '') != 'chatgpt'
-        ORDER BY MAX(c.source_updated_at, c.source_recency_at) DESC
+        ORDER BY MAX(c.source_updated_at, c.source_recency_at) DESC,
+                 (c.host_id = 'local') DESC, (h.host_kind = 'ssh') DESC, c.host_id, c.thread_id
         LIMIT \(limit);
         """
 
@@ -258,9 +263,15 @@ public final class CodexAdapter: SessionAdapter {
 
     // MARK: - Source 2: ~/.codex/state_5.sqlite (Local Threads & Side Chats)
 
-    private func fetchLocalSessions(limit: Int, now: Date) -> [AgentSession] {
-        let dbPath = codexRoot + "/state_5.sqlite"
-        guard let reader = SQLiteReader(path: dbPath) else { return [] }
+    private func fetchLocalSessions(reader: SQLiteReader?, limit: Int, now: Date) -> [AgentSession] {
+        guard let reader else { return [] }
+        var columns = Set<String>()
+        reader.query("PRAGMA table_info(threads);") { stmt in
+            if let name = SQLiteReader.string(stmt, 1) { columns.insert(name) }
+        }
+        // Background subagents and non-interactive CLI executions are not sidebar threads.
+        let interactive = columns.contains("source")
+            ? #"AND source != 'exec' AND source NOT LIKE '{"subagent":%'"# : ""
 
         // Fetch recent top-level threads AND recent attached side chats in one query
         // so active side chats are never cut off by top-level thread volume.
@@ -270,14 +281,14 @@ public final class CodexAdapter: SessionAdapter {
         FROM (
             SELECT * FROM (
                 SELECT * FROM threads
-                WHERE archived = 0 AND attached_thread_parent_id IS NULL
+                WHERE archived = 0 AND attached_thread_parent_id IS NULL \(interactive)
                 ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC
                 LIMIT \(limit)
             )
             UNION ALL
             SELECT * FROM (
                 SELECT * FROM threads
-                WHERE archived = 0 AND attached_thread_parent_id IS NOT NULL
+                WHERE archived = 0 AND attached_thread_parent_id IS NOT NULL \(interactive)
                 ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC
                 LIMIT 12
             )
@@ -308,7 +319,7 @@ public final class CodexAdapter: SessionAdapter {
             let updatedAt = Date(timeIntervalSince1970: epochSeconds)
 
             let rawTitle = !name.isEmpty ? name : (!title.isEmpty ? title : preview)
-            let workspaceName = URL(fileURLWithPath: cwd).lastPathComponent
+            let workspaceName = cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent
             let cleanTitle = AgentSession.cleanTitle(
                 rawTitle,
                 fallback: workspaceName.isEmpty ? "Codex 会话" : workspaceName
@@ -320,7 +331,7 @@ public final class CodexAdapter: SessionAdapter {
                 now: now
             )
 
-            if let parentId = attachedParentId, !parentId.isEmpty {
+            if let parentId = attachedParentId, !parentId.isEmpty, parentId != id {
                 let pRaw = !parentName.isEmpty ? parentName : parentTitle
                 let pClean = AgentSession.cleanTitle(pRaw, fallback: workspaceName.isEmpty ? "Codex 会话" : workspaceName)
                 let child = AgentSession(
@@ -396,7 +407,7 @@ public final class CodexAdapter: SessionAdapter {
     ) -> (SessionStatus, String?) {
         let age = now.timeIntervalSince(updatedAt)
 
-        if age < 1800, !rolloutPath.isEmpty, rolloutPath.hasSuffix(".jsonl"),
+        if !rolloutPath.isEmpty, rolloutPath.hasSuffix(".jsonl"),
            let tailInfo = inspectRolloutTail(path: rolloutPath, now: now) {
             return tailInfo
         }
@@ -408,26 +419,9 @@ public final class CodexAdapter: SessionAdapter {
     }
 
     private func inspectRolloutTail(path: String, now: Date) -> (SessionStatus, String?)? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let mtime = attrs[.modificationDate] as? Date else {
-            return nil
-        }
-
-        let fileAge = now.timeIntervalSince(mtime)
-        guard fileAge < 1800 else { return nil }
-
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
-        defer { try? handle.close() }
-
-        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-        let readBytes: UInt64 = min(fileSize, 16384)
-        if fileSize > readBytes {
-            try? handle.seek(toOffset: fileSize - readBytes)
-        }
-        guard let data = try? handle.readToEnd(),
-              let text = String(data: data, encoding: .utf8) else {
-            return nil
-        }
+        guard let stamp = FileStamp(path) else { return nil }
+        let fileAge = now.timeIntervalSince(stamp.modified)
+        guard fileAge < 1800, let text = stamp.tail(of: path) else { return nil }
 
         let lines = text.split(separator: "\n").suffix(20).reversed()
         for line in lines {
@@ -439,11 +433,15 @@ public final class CodexAdapter: SessionAdapter {
             let payload = obj["payload"] as? [String: Any]
             let payloadType = (payload?["type"] as? String ?? "").lowercased()
 
-            if payloadType.contains("approval") || payloadType.contains("request_user_input") || payloadType.contains("elicitation") {
+            let name = (payload?["name"] as? String ?? "").lowercased()
+            if payloadType == "request_user_input" || (payloadType == "function_call" && name == "request_user_input") {
+                return (.waitingApproval, "等待你的回答")
+            }
+            if payloadType.hasSuffix("approval_request") || payloadType == "elicitation_request" {
                 return (.waitingApproval, "等待你的确认")
             }
             if payloadType == "task_complete" || payloadType == "turn_complete" || payloadType == "turn_aborted" {
-                return (fileAge < 7200 ? .done : .idle, nil)
+                return (.done, payloadType == "turn_aborted" ? "已中止" : nil)
             }
             if payloadType == "agent_message" && fileAge > 8 {
                 return (.done, nil)
@@ -484,20 +482,20 @@ public final class CodexAdapter: SessionAdapter {
         }
     }
 
-    private func loadGlobalStateMetadata() -> GlobalStateMetadata {
+    private func loadGlobalStateMetadata(includeLegacyTitles: Bool) -> GlobalStateMetadata {
         var meta = GlobalStateMetadata()
         let globalDbPath = codexRoot + "/.codex-global-state.sqlite"
         guard let reader = SQLiteReader(path: globalDbPath) else { return meta }
 
         var rawSettings: [String: String] = [:]
-        let keys = [
+        var keys = [
             "codex-managed-remote-connections",
             "remote-projects",
             "thread-project-assignments",
             "thread-user-activity-times-v1",
-            "prompt-history",
             "electron-thread-read-state-v1"
         ]
+        if includeLegacyTitles { keys.append("prompt-history") }
         let inClause = keys.map { "'\($0)'" }.joined(separator: ", ")
         reader.query("SELECT key, value FROM settings WHERE key IN (\(inClause));") { stmt in
             if let k = SQLiteReader.string(stmt, 0), let v = SQLiteReader.string(stmt, 1) {
@@ -529,33 +527,37 @@ public final class CodexAdapter: SessionAdapter {
             }
         }
 
-        var pendingSideChatTitles: [String: String] = [:]
-        reader.query("SELECT key, value FROM settings WHERE key LIKE 'pending-side-chat-title:%';") { stmt in
-            guard let k = SQLiteReader.string(stmt, 0),
-                  let v = SQLiteReader.string(stmt, 1) else { return }
-            let suffix = k.replacingOccurrences(of: "pending-side-chat-title:", with: "")
-            guard let keyData = suffix.data(using: .utf8),
-                  let pair = try? JSONSerialization.jsonObject(with: keyData) as? [String],
-                  pair.count == 2 else { return }
-            let threadId = pair[1]
-            if let valData = v.data(using: .utf8),
-               let decoded = try? JSONDecoder().decode(String.self, from: valData),
-               !decoded.isEmpty {
-                pendingSideChatTitles[threadId] = decoded
-            }
-        }
-
-        if let str = rawSettings["prompt-history"],
-           let data = str.data(using: .utf8),
-           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: [[String: Any]]] {
-            for (tid, entries) in dict {
-                if let last = entries.last, let md = last["markdown"] as? String, !md.isEmpty {
-                    meta.promptTitles[tid] = md
+        // Modern clients already provide clean display titles. Only older clients
+        // without the catalog need to read prompt history for a title fallback.
+        if includeLegacyTitles {
+            var pendingSideChatTitles: [String: String] = [:]
+            reader.query("SELECT key, value FROM settings WHERE key LIKE 'pending-side-chat-title:%';") { stmt in
+                guard let k = SQLiteReader.string(stmt, 0),
+                      let v = SQLiteReader.string(stmt, 1) else { return }
+                let suffix = k.replacingOccurrences(of: "pending-side-chat-title:", with: "")
+                guard let keyData = suffix.data(using: .utf8),
+                      let pair = try? JSONSerialization.jsonObject(with: keyData) as? [String],
+                      pair.count == 2 else { return }
+                let threadId = pair[1]
+                if let valData = v.data(using: .utf8),
+                   let decoded = try? JSONDecoder().decode(String.self, from: valData),
+                   !decoded.isEmpty {
+                    pendingSideChatTitles[threadId] = decoded
                 }
             }
-        }
-        for (tid, title) in pendingSideChatTitles where meta.promptTitles[tid] == nil {
-            meta.promptTitles[tid] = title
+
+            if let str = rawSettings["prompt-history"],
+               let data = str.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: [[String: Any]]] {
+                for (tid, entries) in dict {
+                    if let last = entries.last, let md = last["markdown"] as? String, !md.isEmpty {
+                        meta.promptTitles[tid] = md
+                    }
+                }
+            }
+            for (tid, title) in pendingSideChatTitles where meta.promptTitles[tid] == nil {
+                meta.promptTitles[tid] = title
+            }
         }
 
         if let str = rawSettings["thread-user-activity-times-v1"],
@@ -567,6 +569,7 @@ public final class CodexAdapter: SessionAdapter {
                    pair.count == 2 {
                     let tid = pair[1]
                     let date = Date(timeIntervalSince1970: ms / 1000.0)
+                    guard date > (meta.userActivityDates[tid] ?? .distantPast) else { continue }
                     meta.userActivityDates[tid] = date
                     if pair[0] != "local" {
                         meta.remoteActivityMs[tid] = (pair[0], ms)
