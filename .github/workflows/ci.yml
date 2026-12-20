@@ -20,5 +20,10 @@ jobs:
       - name: Run unit tests
         run: swift test
 
-      - name: Build release binary
-        run: swift build -c release
+      - name: Build and verify release app
+        env:
+          SESSION_ORB_SIGN_IDENTITY: "-"
+        run: |
+          bash -n hooks/antigravity_hook.sh
+          ./scripts/build_app.sh
+          codesign --verify --deep --strict dist/SessionOrb.app
