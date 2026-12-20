@@ -6,7 +6,7 @@ PAYLOAD="$(cat)"
 
 # Keep prompts out of process arguments, including very large hook inputs.
 python3 - 3<<<"$PAYLOAD" <<'PY' >/dev/null 2>&1 &
-import json, os, sys, time, urllib.request
+import http.client, json, os, sys, time
 
 try:
     with os.fdopen(3, encoding="utf-8") as payload:
@@ -25,7 +25,7 @@ cwd = data.get("cwd") or ""
 if not cwd and isinstance(data.get("workspacePaths"), list) and data["workspacePaths"]:
     cwd = data["workspacePaths"][0]
 
-title = data.get("lastUserInput") or ""
+title = data.get("conversationTitle") or ""
 status = "running"
 detail = None
 
@@ -64,17 +64,14 @@ body = json.dumps({
     "timestamp": time.time(),
 }).encode("utf-8")
 
-req = urllib.request.Request(
-    "http://127.0.0.1:47821/v1/event",
-    data=body,
-    headers={"Content-Type": "application/json"},
-    method="POST",
-)
+client = http.client.HTTPConnection("127.0.0.1", 47821, timeout=0.4)
 try:
-    with urllib.request.urlopen(req, timeout=0.4):
-        pass
+    client.request("POST", "/v1/event", body=body, headers={"Content-Type": "application/json"})
+    client.getresponse().read(1024)
 except Exception:
     pass
+finally:
+    client.close()
 PY
 
 # Always return empty valid protojson so Antigravity continues immediately

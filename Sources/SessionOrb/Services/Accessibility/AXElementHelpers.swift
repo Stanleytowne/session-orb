@@ -86,6 +86,7 @@ enum AXElementHelpers {
         var labels = [String]()
         var staticText = [String]()
         var hasRowActions = false
+        var complete = true
     }
 
     /// One bounded traversal, with the role, text, classes and children batched per element.
@@ -95,7 +96,7 @@ enum AXElementHelpers {
                     "AXDOMClassList", kAXChildrenAttribute] as CFArray
         var visited = 0
         func visit(_ node: AXUIElement, depth: Int) {
-            guard visited < 80, Date() < deadline else { return }
+            guard visited < 80, Date() < deadline else { result.complete = false; return }
             visited += 1
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(node, keys, [], &values) == .success,

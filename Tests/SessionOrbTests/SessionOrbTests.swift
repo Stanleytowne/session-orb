@@ -156,7 +156,7 @@ final class SessionOrbTests: XCTestCase {
         ))
 
         let extracted = AXSidebarNavigator.extractConversationItem(
-            from: ["Remote Training Cluster Debug", "running", "2m"],
+            from: ["Remote Training Cluster Debug", "SSH", "running", "2m"],
             yPosition: 140,
             excludedNormalized: excluded
         )

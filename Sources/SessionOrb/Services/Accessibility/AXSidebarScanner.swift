@@ -115,7 +115,7 @@ enum AXSidebarScanner {
     static func verifiedRow(
         _ attributes: AXElementHelpers.RowAttributes, yPosition: CGFloat, excluded: Set<String>
     ) -> SidebarConversationItem? {
-        guard attributes.hasRowActions, !attributes.labels.contains(where: {
+        guard attributes.complete, attributes.hasRowActions, !attributes.labels.contains(where: {
             $0.localizedCaseInsensitiveContains("project options") || $0.localizedCaseInsensitiveContains("new conversation in project")
         }) else { return nil }
         guard let base = extractConversationItem(
@@ -163,7 +163,6 @@ enum AXSidebarScanner {
                     statusHint = .running
                 }
                 let isRemoteHint = hints.contains { $0.contains("remote") || $0.contains("ssh") || $0.contains("远程") }
-                    || trimmed.lowercased().hasPrefix("remote ")
                 return SidebarConversationItem(
                     title: AgentSession.cleanTitle(trimmed, fallback: trimmed),
                     statusHint: statusHint,

@@ -331,7 +331,14 @@ public final class AXSidebarNavigator {
                 var focusedRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(el, kAXFocusedAttribute as CFString, &focusedRef) == .success,
                    let focused = focusedRef as? Bool, focused {
-                    return el
+                    func text(_ key: String) -> String? {
+                        var value: CFTypeRef?
+                        guard AXUIElementCopyAttributeValue(el, key as CFString, &value) == .success else { return nil }
+                        return value as? String
+                    }
+                    let labels = [kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute].compactMap(text)
+                    if canFillSearchField(role: role, subrole: text(kAXSubroleAttribute), labels: labels,
+                                          value: text(kAXValueAttribute)) { return el }
                 }
             }
             if let kids = AXElementHelpers.children(of: el) {
@@ -339,6 +346,17 @@ public final class AXSidebarNavigator {
             }
         }
         return nil
+    }
+
+    /// Activation of the search button may be delayed. A focused text field alone could
+    /// still be the prompt composer, or a search the user was already editing.
+    static func canFillSearchField(role: String, subrole: String?, labels: [String], value: String?) -> Bool {
+        guard value?.isEmpty == true else { return false }
+        if role == "AXSearchField" || subrole == "AXSearchField" { return true }
+        return labels.contains {
+            let label = normalize($0)
+            return label.hasPrefix("search") || label.hasPrefix("搜索") || label.hasPrefix("查找对话")
+        }
     }
 
     private static func findSearchResultMatch(in window: AXUIElement, normalizedTarget: String) -> AXUIElement? {

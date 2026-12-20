@@ -84,6 +84,29 @@ final class ClientAdapterTests: XCTestCase {
         XCTAssertTrue(sidebar.sessions.isEmpty)
     }
 
+    func testOrdinaryTitlesAndPartialSidebarReadsAreNotRemoteSignals() throws {
+        var attributes = AXElementHelpers.RowAttributes(
+            labels: [], staticText: ["Remote Desktop running on SSH", "3m"], hasRowActions: true
+        )
+        let row = try XCTUnwrap(AXSidebarScanner.verifiedRow(attributes, yPosition: 20, excluded: []))
+        XCTAssertFalse(row.isRemoteHint)
+        XCTAssertEqual(row.statusHint, .done)
+        attributes.complete = false
+        XCTAssertNil(AXSidebarScanner.verifiedRow(attributes, yPosition: 20, excluded: []))
+    }
+
+    func testSearchFallbackNeverReplacesAnotherTextFieldOrExistingQuery() {
+        func accepts(_ label: String, query: String? = "", role: String = "AXTextField") -> Bool {
+            AXSidebarNavigator.canFillSearchField(role: role, subrole: nil, labels: [label], value: query)
+        }
+        XCTAssertTrue(accepts("Search conversations"))
+        XCTAssertTrue(accepts("搜索对话"))
+        XCTAssertTrue(accepts("", role: "AXSearchField"))
+        XCTAssertFalse(accepts("Ask anything"))
+        XCTAssertFalse(accepts("Search", query: nil))
+        XCTAssertFalse(accepts("Search", query: "my existing search"))
+    }
+
     func testRouterWithAndWithoutAccessibility() throws {
         let codex = JumpTarget.codexThread(id: "id", hostId: "host & space")
         let url = try XCTUnwrap(SessionJumpService.codexDeepLink(threadId: "id", hostId: "host & space"))
