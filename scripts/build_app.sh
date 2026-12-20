@@ -65,7 +65,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 PLIST
 
 SIGN_IDENTITY="${SESSION_ORB_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep "Apple Development:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)}"
-if [[ -n "$SIGN_IDENTITY" ]]; then
+if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
   echo "==> Signing with local identity"
   codesign --force --sign "$SIGN_IDENTITY" "$NEW_APP"
 else
