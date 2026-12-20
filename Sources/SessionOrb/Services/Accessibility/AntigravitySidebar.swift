@@ -53,14 +53,16 @@ struct AntigravitySidebar {
             }) else { continue }
             let titleKey = AXSidebarNavigator.normalize(row.title)
             let labels = row.connection.flatMap { hosts[$0] }
+            let known = row.remoteID.flatMap { id in sessions.first { $0.rawId == id } }
             let hostLabel = row.remoteHostLabel ?? (labels?.count == 1 ? labels?.first : nil)
+                ?? (labels == nil ? known?.remoteHostLabel : nil)
             let host = hostLabel.map(AXSidebarNavigator.normalize) ?? ""
             let legacy = "remote:" + (host.isEmpty ? "" : "\(host):") + titleKey
             let rawID = row.remoteID ?? legacy
             guard !titleKey.isEmpty, seen.insert(rawID).inserted else { continue }
             let status = row.statusHint ?? .idle
             let age = row.relativeTimeText.flatMap(AXSidebarNavigator.parseRelativeAge)
-            let previous = sessions.first { $0.rawId == rawID }
+            let previous = known ?? sessions.first { $0.rawId == rawID }
             // Old builds keyed hidden rows and read receipts by host/title.
             // Reuse an existing preference key without rewriting the settings.
             let oldID = SessionSource.antigravity.sessionID(legacy)
@@ -95,6 +97,23 @@ struct AntigravitySidebar {
                 recent.append(.status(status, at: now))
             }
             session.recentActivity = Array(recent.suffix(SessionActivity.limit))
+            if let side = row.visibleSide {
+                let prior = previous?.sideChats.first { $0.rawId == side.id }
+                // A previously idle open tab is not proof of a new completion.
+                if side.status.isActive || prior != nil {
+                    let sideStatus: SessionStatus = side.status.isActive ? .running : .done
+                    let changedAt = prior?.status == sideStatus ? prior?.updatedAt ?? now : now
+                    if session.updatedAt == .distantPast { session.updatedAt = changedAt }
+                    session.sideChats = [AgentSession(
+                        id: "antigravity:side:\(side.id)", rawId: side.id, source: .antigravity,
+                        title: AgentSession.cleanTitle(side.title, fallback: ""), status: sideStatus,
+                        isRemote: true, remoteHostLabel: hostLabel, updatedAt: changedAt,
+                        jumpTarget: .antigravitySideChat(parentId: rawID, parentTitle: row.title,
+                                                        sideId: side.id, sideTitle: side.title, workspacePath: nil),
+                        parentSessionId: id
+                    )]
+                }
+            }
             result.append(session)
         }
         // SessionStore applies the visible limit after prioritizing live

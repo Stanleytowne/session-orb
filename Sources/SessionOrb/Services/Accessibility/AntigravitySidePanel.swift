@@ -5,19 +5,35 @@ import Foundation
 struct AntigravitySidePanel {
     /// Read the current address from Electron's AXWebArea. Extract only
     /// the IDs necessary for verification. Never open or fetch the URL.
-    struct Location {
-        let parent: UUID
-        let side: UUID?
+    struct Location: Equatable {
+        let parent: String
+        let side: String?
+        var isRemote: Bool { parent.hasPrefix("rc~") }
 
         init?(_ url: URL) {
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  let host = parts.host, ["127.0.0.1", "localhost", "[::1]"].contains(host) else { return nil }
-            let path = parts.path.split(separator: "/")
-            guard path.count == 2, path[0] == "c", let parent = UUID(uuidString: String(path[1])) else { return nil }
-            self.parent = parent
+                  let scheme = parts.scheme, ["http", "https"].contains(scheme.lowercased()),
+                  let host = parts.host, ["127.0.0.1", "localhost", "[::1]"].contains(host.lowercased()),
+                  parts.user == nil, parts.password == nil, parts.path.hasPrefix("/c/") else { return nil }
+            let id = String(parts.path.dropFirst(3))
             let prefix = "side_question__"
             let tab = parts.queryItems?.first { $0.name == "tab" }?.value ?? ""
-            side = tab.hasPrefix(prefix) ? UUID(uuidString: String(tab.dropFirst(prefix.count))) : nil
+            let child = tab.hasPrefix(prefix) ? String(tab.dropFirst(prefix.count)) : ""
+            if UUID(uuidString: id) != nil {
+                parent = id
+                side = UUID(uuidString: child) != nil ? child : nil
+            } else if let remote = AXSidebarScanner.validatedRemoteID(id) {
+                parent = remote
+                // Only associate a Side Question with its own connection.
+                if let candidate = AXSidebarScanner.validatedRemoteID(child),
+                   candidate != remote, candidate.dropLast(36) == remote.dropLast(36) {
+                    side = candidate
+                } else {
+                    side = nil
+                }
+            } else {
+                return nil
+            }
         }
     }
 
@@ -125,11 +141,11 @@ struct AntigravitySidePanel {
         }
         if let location {
             parentIdentified = true
-            parentMatches = UUID(uuidString: target.parentId) == location.parent
+            parentMatches = target.parentId.caseInsensitiveCompare(location.parent) == .orderedSame
             // The tab parameter survives a collapsed panel. Require proof
             // that a Side Question is actually on screen as well.
             if let side = location.side {
-                active = hasActiveHeader && UUID(uuidString: target.id) == side
+                active = hasActiveHeader && target.id.caseInsensitiveCompare(side) == .orderedSame
             }
         }
         if newTabs.count > 1 { ambiguous = true }

@@ -130,11 +130,14 @@ public final class AXSidebarNavigator {
                 in: window,
                 normalizedTarget: normalizedTarget,
                 sidebarRightEdge: sidebarRightEdge,
-                requireLink: scoped, remoteID: remoteID
+                requireLink: scoped, remoteID: remoteID, checkCurrentPage: wIdx == 0
             )
             trace.append("win[\(wIdx)] visited=\(visited) matched=\(matched != nil)")
             if let matched {
                 guard stillCurrent() else { return false }
+                if let remoteID, AXElementHelpers.role(of: matched) == "AXWebArea" {
+                    return AntigravityWindow.location(of: matched)?.parent == remoteID
+                }
                 let ok = AXElementHelpers.activateElement(matched)
                 trace.append("activate=\(ok)")
                 if ok { return true }
@@ -163,7 +166,8 @@ public final class AXSidebarNavigator {
         var sample = reader.read(target)
         if !sample.panel.parentMatches {
             guard current(), reader.isCurrent else { return false }
-            let selected = selectConversation(pid: pid, title: target.parentTitle, within: reader.window,
+            let selected = selectConversation(pid: pid, title: target.parentTitle,
+                                              remoteID: AXSidebarScanner.validatedRemoteID(target.parentId), within: reader.window,
                                               stillCurrent: { current() && reader.isCurrent })
             trace.append("selectParent=\(selected)")
             guard current(), reader.isCurrent else { return false }
@@ -239,7 +243,8 @@ public final class AXSidebarNavigator {
         normalizedTarget: String,
         sidebarRightEdge: CGFloat,
         requireLink: Bool,
-        remoteID: String?
+        remoteID: String?,
+        checkCurrentPage: Bool = false
     ) -> (AXUIElement?, Int) {
         var queue: [AXUIElement] = [root]
         var index = 0
@@ -256,7 +261,11 @@ public final class AXSidebarNavigator {
             }
 
             if let remoteID {
-                if AXElementHelpers.role(of: el) == "AXLink",
+                let role = AXElementHelpers.role(of: el)
+                if checkCurrentPage, role == "AXWebArea", AntigravityWindow.location(of: el)?.parent == remoteID {
+                    return (el, index)
+                }
+                if role == "AXLink",
                    let rect = AXElementHelpers.frame(of: el),
                    rect.width > 0, rect.height >= 18, rect.midX <= sidebarRightEdge,
                    AXElementHelpers.remoteID(of: el) == remoteID {

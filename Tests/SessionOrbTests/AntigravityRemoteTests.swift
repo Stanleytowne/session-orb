@@ -149,6 +149,97 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertNil(host(2))
     }
 
+    private func windowState(main: String = "Send message", side: String? = nil, anchor: Bool = true,
+                             input: Bool = true, breadcrumb: Bool = true) -> AntigravityWindow {
+        var window = AntigravityWindow()
+        func group(_ parent: Int?, _ label: String = "") -> Int {
+            window.observe(parent: parent, role: "AXGroup", label: label)
+        }
+        func editor(_ parent: Int, _ action: String) {
+            let box = group(parent)
+            if anchor { window.observe(parent: box, role: "AXPopUpButton", label: "Add Context") }
+            window.observe(parent: box, role: "AXButton", label: action)
+            if input { window.observe(parent: group(box), role: "AXTextArea", label: "Message input") }
+        }
+        let root = group(nil)
+        let left = group(root)
+        let heading = group(left, breadcrumb ? "Breadcrumb" : "Other")
+        window.observe(parent: heading, role: "AXButton", label: "Conversation: Docs")
+        window.observe(parent: left, role: "AXStaticText", label: "Cancel (⌃C)")
+        editor(left, main)
+        if let side {
+            let right = group(root)
+            let header = group(right, "Side Question header")
+            window.observe(parent: header, role: "AXButton", label: "Edit side question title: Colors")
+            editor(right, side)
+        }
+        return window
+    }
+
+    private func location(side: String? = nil) throws -> AntigravityWindow.Location {
+        let query = side.map { "?tab=side_question__\($0)" } ?? ""
+        let url = try XCTUnwrap(URL(string: "http://localhost:4321/c/\(remoteID())\(query)"))
+        return try XCTUnwrap(AntigravityWindow.Location(url))
+    }
+
+    func testCollapsedSidebarRequiresARealComposerAndRemoteBreadcrumb() throws {
+        let route = try location()
+        let cancel = "Cancel (⌃C)"
+        XCTAssertNil(windowState(main: cancel, anchor: false).row(at: route))
+        XCTAssertNil(windowState(main: cancel, input: false).row(at: route))
+        XCTAssertNil(windowState(main: cancel, breadcrumb: false).row(at: route))
+        XCTAssertNil(windowState(main: "Cancel").row(at: route))
+        XCTAssertEqual(windowState().row(at: route)?.statusHint, .idle)
+        let row = try XCTUnwrap(windowState(main: cancel).row(at: route))
+        XCTAssertEqual(row.title, "Docs")
+        XCTAssertEqual(row.statusHint, .running)
+        let store = try store()
+        store.receiveSidebar(.rows([row]))
+        XCTAssertEqual(store.runningCount, 1)
+        store.receiveSidebar(.rows([try self.row(1, name: "Docs"), row]))
+        XCTAssertEqual(store.runningCount, 1)
+    }
+
+    func testVisibleRemoteSideChatIsCountedIndependentlyFromTheParent() throws {
+        let route = try location(side: remoteID(2))
+        let cancel = "Cancel (⌃C)"
+        let row = try XCTUnwrap(windowState(side: cancel).row(at: route))
+        let store = try store()
+        store.receiveSidebar(.rows([row]))
+        let main = try XCTUnwrap(store.sessions.first)
+        XCTAssertEqual(main.status, .idle)
+        XCTAssertEqual(main.effectiveStatus, .running)
+        XCTAssertEqual(main.sideChats.first?.rawId, remoteID(2))
+        XCTAssertEqual(main.sideChats.first?.title, "Colors")
+        XCTAssertEqual(store.runningCount, 1)
+        store.receiveSidebar(.rows([try XCTUnwrap(windowState(main: cancel, side: cancel).row(at: route))]))
+        XCTAssertEqual(store.runningCount, 2)
+        store.receiveSidebar(.rows([try XCTUnwrap(windowState(side: "Send message").row(at: route))]))
+        XCTAssertEqual(store.runningCount, 0)
+        XCTAssertEqual(store.sessions.first?.sideChats.first?.status, .unread)
+    }
+
+    func testSideTabNeedsAVisibleHeaderAndTheSameConnection() throws {
+        let otherConnection = try location(side: remoteID(2, on: other))
+        let parentAsChild = try location(side: remoteID())
+        XCTAssertNil(otherConnection.side)
+        XCTAssertNil(parentAsChild.side)
+        let route = try location(side: remoteID(2))
+        XCTAssertNil(windowState().row(at: route)?.visibleSide)
+        let window = windowState(side: "Cancel (⌃C)")
+        XCTAssertNil(window.row(at: otherConnection)?.visibleSide)
+        XCTAssertEqual(window.row(at: otherConnection)?.statusHint, .idle)
+        let target = AntigravitySideQuestion(id: remoteID(2), title: "Colors", parentId: remoteID(), parentTitle: "Docs")
+        let header = [
+            AntigravitySidePanel.Node(parent: nil, role: "AXGroup", label: "Side Question header"),
+            AntigravitySidePanel.Node(parent: 0, role: "AXButton", label: "Edit side question title: Colors")
+        ]
+        let panel = AntigravitySidePanel(nodes: header, target: target, location: route)
+        XCTAssertTrue(panel.parentMatches)
+        XCTAssertTrue(panel.active)
+        XCTAssertFalse(AntigravitySidePanel(nodes: [], target: target, location: route).active)
+    }
+
     func testOldHiddenKeyStillHidesPinnedTaskAndCanBeUndone() throws {
         let store = try store()
         let previous = "antigravity:remote:lab:build docs"

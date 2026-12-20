@@ -88,7 +88,9 @@ open dist/SessionOrb.app
 | **Antigravity** | Local session summaries, side chat annotations, transcripts and optional hook events | With Accessibility, tries to locate the conversation or side chat. Otherwise opens the app. |
 | **DeepSeek Harness (DSH)** | Local JSON projections and, when `zstd` is available, compressed v4 logs | With Accessibility, tries to select the sidebar entry. Otherwise opens the app. |
 
-With permission, SessionOrb can also find remote Antigravity sessions in the visible sidebar.
+With Accessibility enabled, SessionOrb checks Antigravity’s visible **Pinned** and **Projects** lists for remote sessions missing from the local database. It uses the conversation link to distinguish sessions with the same title.
+
+When the sidebar is collapsed, SessionOrb can still check the current remote conversation and a visible Side Chat separately using their input controls. To keep tracking a remote task while viewing another conversation, keep its row visible in the sidebar. SessionOrb never connects to the remote host for these checks.
 
 ### Reopen a closed Side Chat
 

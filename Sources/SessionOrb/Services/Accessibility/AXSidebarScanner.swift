@@ -11,6 +11,8 @@ public struct SidebarConversationItem: Equatable {
     public let relativeTimeText: String?
     public let isVerifiedConversationRow: Bool
     public let yPosition: CGFloat
+    var visibleSide: AntigravityWindow.Side?
+    var isActive: Bool { statusHint?.isActive == true || visibleSide?.status.isActive == true }
 
     // One connection can have both pinned and project rows. Only pinned
     // labels normally include the host name.
@@ -64,11 +66,8 @@ enum AXSidebarScanner {
     /// This is a local AX attribute. Never follow it or retain its query.
     static func remoteConversationID(_ value: Any) -> String? {
         let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
-        guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let scheme = parts.scheme, ["http", "https"].contains(scheme.lowercased()),
-              let host = parts.host, ["localhost", "127.0.0.1", "[::1]"].contains(host.lowercased()),
-              parts.user == nil, parts.password == nil, parts.path.hasPrefix("/c/") else { return nil }
-        return validatedRemoteID(String(parts.path.dropFirst(3)))
+        guard let url, let location = AntigravitySidePanel.Location(url), location.isRemote else { return nil }
+        return location.parent
     }
 
     static func validatedRemoteID(_ id: String) -> String? {
@@ -116,6 +115,7 @@ enum AXSidebarScanner {
         let deadline = Date().addingTimeInterval(0.30)
 
         var discovered: [SidebarConversationItem] = []
+        var remotePage: AXUIElement?
         while index < queue.count && index < maxNodes && Date() < deadline {
             let el = queue[index]
             index += 1
@@ -123,6 +123,11 @@ enum AXSidebarScanner {
             let rect = AXElementHelpers.frame(of: el)
             if let rect, rect.width > 0, rect.minX > sidebarRightEdge {
                 continue
+            }
+
+            if remotePage == nil, index <= 80, AXElementHelpers.role(of: el) == "AXWebArea",
+               AntigravityWindow.location(of: el) != nil {
+                remotePage = el
             }
 
             if let rect,
@@ -143,6 +148,16 @@ enum AXSidebarScanner {
             }
             if let kids = AXElementHelpers.children(of: el) { queue.append(contentsOf: kids) }
         }
+        // Only inspect the composer when the current row is absent or
+        // a Side Question needs to be distinguished from its parent.
+        if let page = remotePage, Date() < deadline, let location = AntigravityWindow.location(of: page) {
+            let match = discovered.firstIndex { $0.remoteID == location.parent }
+            if match == nil || location.side != nil,
+               let row = AntigravityWindow.read(page, location: location, matching: match.map { discovered[$0] },
+                                                deadline: deadline) {
+                if let match { discovered[match] = row } else { discovered.append(row) }
+            }
+        }
         return selectedRows(discovered, limit: limit)
     }
 
@@ -151,14 +166,14 @@ enum AXSidebarScanner {
     static func selectedRows(_ rows: [SidebarConversationItem], limit: Int) -> [SidebarConversationItem] {
         guard limit > 0 else { return [] }
         let ranked = rows.sorted { lhs, rhs in
-            let left = lhs.statusHint?.isActive == true, right = rhs.statusHint?.isActive == true
+            let left = lhs.isActive, right = rhs.isActive
             if left != right { return left }
             return lhs.yPosition < rhs.yPosition
         }
         var seen = Set<String>()
         var result = [SidebarConversationItem]()
         for row in ranked {
-            guard result.count < limit || row.statusHint?.isActive == true else { break }
+            guard result.count < limit || row.isActive else { break }
             let key = row.remoteID ?? (AXSidebarNavigator.normalize(row.title) + "|" + (row.remoteHostLabel ?? ""))
             if seen.insert(key).inserted { result.append(row) }
         }
