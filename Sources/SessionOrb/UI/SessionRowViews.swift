@@ -30,6 +30,8 @@ struct SessionRowView: View {
     let isHidden: Bool
     let now: Date
     let canJump: Bool
+    let previewEnabled: Bool
+    let onActivityHover: (Bool) -> Void
     let onTap: () -> Void
     let onMarkAsRead: () -> Void
     let onToggleHide: () -> Void
@@ -41,6 +43,11 @@ struct SessionRowView: View {
     private var status: SessionStatus { session.status }
     private var muted: Color { PanelStyle.secondary(mode) }
     private var showActions: Bool { hovered || isHidden }
+    private var visibleDetail: String? {
+        // Codex can attach reasoning summary fragments to progress notifications.
+        if session.source == .codex && status == .running { return nil }
+        return ActivityParser.excerpt(session.detail)
+    }
     private var metadata: String {
         var parts: [String] = []
         if session.isRemote { parts.append(session.remoteHostLabel ?? "远程") }
@@ -48,7 +55,7 @@ struct SessionRowView: View {
             parts.append(project)
         }
         if parts.isEmpty { parts.append(session.source.displayName) }
-        if status.isActive, let detail = session.detail, !detail.isEmpty,
+        if status.isActive, let detail = visibleDetail,
            !["运行中", "执行中", "远程运行中", "远程活跃中", "等待你的确认", "等待确认", "思考中"].contains(detail) {
             parts.append(detail)
         }
@@ -57,7 +64,7 @@ struct SessionRowView: View {
 
     private var helpText: String {
         let action = canJump ? "打开会话" : "打开 \(session.source.displayName)（精确跳转需辅助功能）"
-        return [action, session.title, session.detail].compactMap { $0 }.joined(separator: "\n")
+        return [action, session.title, visibleDetail].compactMap { $0 }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -105,7 +112,7 @@ struct SessionRowView: View {
         .buttonStyle(.plain)
         .opacity(isHidden ? 0.55 : 1)
         .accessibilityLabel("\(nested ? "子会话，" : "")\(session.source.displayName)，\(session.title)，\(status.label)，\(session.relativeTime(at: now))")
-        .help(helpText)
+        .help(previewEnabled ? "" : helpText)
         .overlay(alignment: nested ? .trailing : .bottomTrailing) {
             if showActions {
                 quickActions
@@ -118,7 +125,11 @@ struct SessionRowView: View {
                 .fill(hovered ? PanelStyle.hover(mode) : Color.clear)
         }
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .onHover { inside in
+            hovered = inside
+            if previewEnabled { onActivityHover(inside) }
+        }
+        .onDisappear { if hovered { onActivityHover(false) } }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hovered)
         .contextMenu {
             Button(canJump ? "打开会话" : "打开应用", action: onTap)

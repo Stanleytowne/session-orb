@@ -116,6 +116,7 @@ private final class PopoverTrackingHostingView<Content: View>: NSHostingView<Con
 public final class FloatingWindowManager: ObservableObject {
     private let store: SessionStore
     private let jumpService: SessionJumpService
+    private let activityPreview = ActivityPreviewController()
     private let onQuit: () -> Void
 
     private var orbPanel: FloatingPanel!
@@ -193,6 +194,7 @@ public final class FloatingWindowManager: ObservableObject {
             .store(in: &cancellables)
         notifications.publisher(for: NSMenu.didBeginTrackingNotification)
             .sink { [weak self] _ in
+                self?.activityPreview.dismiss()
                 self?.menuTrackingDepth += 1
                 self?.cancelScheduledClose()
             }
@@ -203,6 +205,12 @@ public final class FloatingWindowManager: ObservableObject {
                 self.menuTrackingDepth = max(0, self.menuTrackingDepth - 1)
                 self.scheduleClosePopover()
             }
+            .store(in: &cancellables)
+        store.$selectedFilter.dropFirst()
+            .sink { [weak self] _ in self?.activityPreview.dismiss() }
+            .store(in: &cancellables)
+        store.$showActivityOnHover.dropFirst().filter { !$0 }
+            .sink { [weak self] _ in self?.activityPreview.dismiss() }
             .store(in: &cancellables)
         store.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -259,7 +267,6 @@ public final class FloatingWindowManager: ObservableObject {
         panel.onDismiss = { [weak self] in self?.dismiss() }
         let hosting = OrbInteractiveHostingView(rootView: OrbView(store: store, isHoveredOrPinned: false))
         hosting.frame = NSRect(origin: .zero, size: orbSize)
-        hosting.toolTip = "悬停查看会话，单击固定，拖动可移动悬浮球"
 
         hosting.onHoverChanged = { [weak self] hovered in
             self?.handleOrbHover(hovered)
@@ -296,6 +303,7 @@ public final class FloatingWindowManager: ObservableObject {
             panelHeight: height,
             onSelectSession: { [weak self] session in
                 guard let self else { return }
+                self.activityPreview.dismiss()
                 self.jumpService.jump(to: session, useAccessibility: self.store.canUseAccessibility) { [weak self] result in
                     guard let self else { return }
                     switch result {
@@ -316,7 +324,12 @@ public final class FloatingWindowManager: ObservableObject {
             onResetPosition: { [weak self] in
                 self?.resetOrbPosition()
             },
-            onQuit: onQuit
+            onQuit: onQuit,
+            onActivityHover: { [weak self] session, inside in
+                guard let self, self.isPopoverVisible else { return }
+                self.activityPreview.update(session, inside: inside, store: self.store,
+                                            parent: self.popoverPanel, orb: self.visibleOrbFrame())
+            }
         )
     }
 
@@ -365,6 +378,7 @@ public final class FloatingWindowManager: ObservableObject {
     }
 
     private func handlePopoverHover(_ hovered: Bool) {
+        if !hovered { activityPreview.dismiss() }
         if hovered {
             cancelScheduledClose()
         } else {
@@ -458,6 +472,7 @@ public final class FloatingWindowManager: ObservableObject {
     }
 
     private func hidePopover(immediate: Bool) {
+        activityPreview.dismiss()
         cancelScheduledClose()
         guard isPopoverVisible else { return }
         isPopoverVisible = false
@@ -491,6 +506,7 @@ public final class FloatingWindowManager: ObservableObject {
     }
 
     private func repositionPopover() {
+        activityPreview.dismiss()
         let frame = FloatingGeometry.popoverFrame(near: visibleOrbFrame(), height: currentPopoverHeight, in: visibleFrame)
         popoverPanel.setFrame(frame, display: true)
     }

@@ -25,6 +25,7 @@ public final class SessionStore: ObservableObject {
     public static let defaultMaxSessions = 8
     public static let defaultRecentWindow: TimeInterval = 24 * 3600
     public static let fallbackRecentWindow: TimeInterval = 72 * 3600
+    private static let hoverStorageKey = "SessionOrb.showActivityOnHover"
     private static let accessibilityStorageKey = "SessionOrb.useAccessibility"
     private static let hiddenIdsStorageKey = "SessionOrb.hiddenSessionIds"
     private static let unreadStorageKey = "SessionOrb.unreadSessionTimestamps"
@@ -37,6 +38,9 @@ public final class SessionStore: ObservableObject {
     @Published public private(set) var hasLoaded = false
     @Published public private(set) var accessibilityTrusted = false
     @Published public private(set) var useAccessibility: Bool
+    @Published var showActivityOnHover: Bool {
+        didSet { userDefaults.set(showActivityOnHover, forKey: Self.hoverStorageKey) }
+    }
     var showPermissionHint: Bool {
         useAccessibility && !accessibilityTrusted && (selectedFilter == .antigravity || selectedFilter == .dsh)
     }
@@ -73,6 +77,7 @@ public final class SessionStore: ObservableObject {
             (dshAdapter, 10)
         ]
         self.userDefaults = userDefaults
+        self.showActivityOnHover = userDefaults.object(forKey: Self.hoverStorageKey) as? Bool ?? true
         self.useAccessibility = userDefaults.object(forKey: Self.accessibilityStorageKey) as? Bool ?? true
         let saved = userDefaults.stringArray(forKey: Self.hiddenIdsStorageKey) ?? []
         self.hiddenSessionIds = Set(saved)

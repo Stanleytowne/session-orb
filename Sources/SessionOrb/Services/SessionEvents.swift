@@ -25,6 +25,7 @@ struct SessionEvents {
         let payload: WebhookEventPayload
         let status: SessionStatus
         let date: Date
+        let steps: [ActivityStep]
     }
 
     private var events: [String: Event] = [:]
@@ -37,7 +38,12 @@ struct SessionEvents {
         let date = payload.timestamp.map { Date(timeIntervalSince1970: $0) } ?? now
         guard now.timeIntervalSince(date) < Self.lifetime, date.timeIntervalSince(now) <= 60,
               date >= (events[key]?.date ?? .distantPast) else { return false }
-        events[key] = Event(payload: payload, status: status, date: date)
+        let previous = events[key]
+        var steps = previous?.steps ?? []
+        if previous?.status.isActive == false && status.isActive { steps.removeAll() }
+        let step = ActivityStep.status(status, at: date, detail: ActivityParser.excerpt(payload.detail))
+        if steps.last?.text != step.text { steps.append(step) }
+        events[key] = Event(payload: payload, status: status, date: date, steps: Array(steps.suffix(SessionActivity.limit)))
         return true
     }
 
@@ -55,6 +61,7 @@ struct SessionEvents {
             updated.status = event.status
             updated.updatedAt = max(row.updatedAt, event.date)
             updated.detail = event.payload.detail
+            updated.recentActivity = event.steps
             if let title = event.payload.title, row.title == "\(row.source.displayName) 会话" {
                 updated.title = AgentSession.cleanTitle(title, fallback: row.title)
             }
@@ -79,12 +86,14 @@ struct SessionEvents {
                 target = .bundleIdentifier("com.apple.Terminal", windowHint: workspace)
             }
             let remote = payload.hostId.map { !$0.isEmpty && $0 != "local" } ?? false
-            rows.append(AgentSession(
+            var session = AgentSession(
                 id: key, rawId: payload.sessionId, source: source, title: title,
                 subtitle: workspace, workspace: payload.workspace, status: event.status,
                 detail: payload.detail, isRemote: remote || payload.sessionId.hasPrefix("rc~"),
                 remoteHostLabel: remote ? payload.hostId : nil, updatedAt: event.date, jumpTarget: target
-            ))
+            )
+            session.recentActivity = event.steps
+            rows.append(session)
         }
         return rows
     }

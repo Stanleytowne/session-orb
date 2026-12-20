@@ -66,6 +66,8 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
         add("刷新会话", #selector(refreshSessions), key: "r")
         if store.unreadCount > 0 { add("全部标为已读（\(store.unreadCount)）", #selector(markRead)) }
         menu.addItem(.separator())
+        add("悬停预览最近活动", #selector(togglePreview))
+        menu.items.last?.state = store.showActivityOnHover ? .on : .off
         add("使用辅助功能", #selector(toggleAccessibility))
         menu.items.last?.state = store.useAccessibility ? .on : .off
         if store.useAccessibility && !store.accessibilityTrusted {
@@ -77,6 +79,10 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
 
     @objc private func markRead() {
         store.markAllAsRead()
+    }
+
+    @objc private func togglePreview() {
+        store.showActivityOnHover.toggle()
     }
 
     @objc private func toggleAccessibility() {

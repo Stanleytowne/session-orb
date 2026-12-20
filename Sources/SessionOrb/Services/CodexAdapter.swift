@@ -60,9 +60,10 @@ public final class CodexAdapter: SessionAdapter {
         func resolve(_ item: AgentSession) -> AgentSession {
             var row = item
             let id = item.rawId
+            row.recentActivity = logs.activity[id] ?? []
             let live = logs.states[id]
             if let live {
-                row = applyLiveLogState(live, to: item, userActivityDate: globalMeta.userActivityDates[id], now: now)
+                row = applyLiveLogState(live, to: row, userActivityDate: globalMeta.userActivityDates[id], now: now)
             }
             // A current-launch turn can remain active throughout a long silent tool call.
             // Keep explicit questions, interrupts and completions newer than the start.
@@ -334,7 +335,7 @@ public final class CodexAdapter: SessionAdapter {
             if let parentId = attachedParentId, !parentId.isEmpty, parentId != id {
                 let pRaw = !parentName.isEmpty ? parentName : parentTitle
                 let pClean = AgentSession.cleanTitle(pRaw, fallback: workspaceName.isEmpty ? "Codex 会话" : workspaceName)
-                let child = AgentSession(
+                var child = AgentSession(
                     id: "codex:\(id)",
                     rawId: id,
                     source: .codex,
@@ -349,6 +350,7 @@ public final class CodexAdapter: SessionAdapter {
                     jumpTarget: .codexThread(id: id, hostId: nil),
                     parentSessionId: "codex:\(parentId)"
                 )
+                if rolloutPath.hasSuffix(".jsonl") { child.activitySource = .codex(URL(fileURLWithPath: rolloutPath)) }
                 var bucket = sideChatsByParentId[parentId] ?? (pClean, cwd, [])
                 bucket.items.append(child)
                 sideChatsByParentId[parentId] = bucket
@@ -367,6 +369,9 @@ public final class CodexAdapter: SessionAdapter {
                     updatedAt: updatedAt,
                     jumpTarget: .codexThread(id: id, hostId: nil)
                 )
+                if rolloutPath.hasSuffix(".jsonl") {
+                    topLevelById[id]?.activitySource = .codex(URL(fileURLWithPath: rolloutPath))
+                }
             }
         }
 

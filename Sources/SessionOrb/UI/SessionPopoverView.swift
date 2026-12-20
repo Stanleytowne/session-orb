@@ -7,6 +7,7 @@ public struct SessionPopoverView: View {
     let onSelectSession: (AgentSession) -> Void
     let onResetPosition: () -> Void
     let onQuit: () -> Void
+    let onActivityHover: (AgentSession, Bool) -> Void
 
     @Environment(\.colorScheme) private var mode
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -23,7 +24,8 @@ public struct SessionPopoverView: View {
         panelHeight: CGFloat,
         onSelectSession: @escaping (AgentSession) -> Void,
         onResetPosition: @escaping () -> Void,
-        onQuit: @escaping () -> Void
+        onQuit: @escaping () -> Void,
+        onActivityHover: @escaping (AgentSession, Bool) -> Void = { _, _ in }
     ) {
         self.store = store
         self._isPinned = isPinned
@@ -31,6 +33,7 @@ public struct SessionPopoverView: View {
         self.onSelectSession = onSelectSession
         self.onResetPosition = onResetPosition
         self.onQuit = onQuit
+        self.onActivityHover = onActivityHover
     }
 
     public var body: some View {
@@ -88,6 +91,7 @@ public struct SessionPopoverView: View {
                 Button("恢复全部已隐藏会话") { store.unhideAllSessions() }
                 Divider()
             }
+            Toggle("悬停预览最近活动", isOn: $store.showActivityOnHover)
             Toggle("使用辅助功能", isOn: Binding(get: { store.useAccessibility }, set: store.setAccessibilityEnabled))
             if store.useAccessibility && !store.accessibilityTrusted {
                 Button("授权辅助功能…") { AXSidebarNavigator.requestAccessibilityPermission() }
@@ -211,6 +215,8 @@ public struct SessionPopoverView: View {
         return SessionRowView(
             session: session, nested: nested, isHidden: hidden, now: now,
             canJump: session.source == .codex || store.canUseAccessibility,
+            previewEnabled: store.showActivityOnHover,
+            onActivityHover: { onActivityHover(session, $0) },
             onTap: { onSelectSession(session) },
             onMarkAsRead: { store.markAsRead(session) },
             onToggleHide: {

@@ -35,7 +35,17 @@ public final class AntigravityAdapter: SessionAdapter {
         let projectNames = loadProjectNames()
         let local = fetchLocalSessions(limit: limit, projectNames: projectNames)
         let rows = attachSideChats(to: local).sorted(by: AgentSession.sortOrder)
-        return Array(rows.prefix(max(limit, rows.filter { $0.effectiveStatus.needsAttention }.count)))
+        func withTranscript(_ session: AgentSession) -> AgentSession {
+            var item = session
+            let id = session.rawId
+            if !id.contains("/"), !id.isEmpty, id != ".", id != ".." {
+                let path = baseDir + "/brain/\(id)/.system_generated/logs/transcript.jsonl"
+                item.activitySource = .antigravity(URL(fileURLWithPath: path))
+            }
+            item.sideChats = session.sideChats.map(withTranscript)
+            return item
+        }
+        return rows.prefix(max(limit, rows.filter { $0.effectiveStatus.needsAttention }.count)).map(withTranscript)
     }
 
     private func fetchLocalSessions(limit: Int, projectNames: [String: String]) -> [AgentSession] {

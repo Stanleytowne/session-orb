@@ -102,6 +102,8 @@ public struct AgentSession: Identifiable, Equatable {
     public var sideChats: [AgentSession]
     /// A native read receipt, explicit interruption or lost signal must not create a new badge.
     var canInferUnread = true
+    var activitySource: ActivitySource?
+    var recentActivity: [ActivityStep] = []
 
     public init(
         id: String,

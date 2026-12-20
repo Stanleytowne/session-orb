@@ -62,12 +62,19 @@ struct AntigravitySidebar {
                 // A pinned row without a time must not look freshly completed.
                 timestamp = previous?.updatedAt ?? .distantPast
             }
-            result.append(AgentSession(
+            var session = AgentSession(
                 id: SessionSource.antigravity.sessionID(rawID), rawId: rawID, source: .antigravity,
                 title: row.title, status: status, isRemote: true, remoteHostLabel: row.remoteHostLabel,
                 updatedAt: timestamp,
                 jumpTarget: .antigravityConversation(id: rawID, title: row.title, workspacePath: nil)
-            ))
+            )
+            var recent = previous?.recentActivity ?? []
+            if status.isActive && previous?.status.isActive == false { recent = [] }
+            if status != previous?.status, status != .idle {
+                recent.append(.status(status, at: now))
+            }
+            session.recentActivity = Array(recent.suffix(SessionActivity.limit))
+            result.append(session)
             if result.count == 8 { break }
         }
         sessions = result

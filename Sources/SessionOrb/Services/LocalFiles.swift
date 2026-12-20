@@ -8,6 +8,7 @@ struct FileStamp: Equatable {
 
     init?(_ path: String) {
         guard let info = try? FileManager.default.attributesOfItem(atPath: path),
+              info[.type] as? FileAttributeType == .typeRegular,
               let modified = info[.modificationDate] as? Date,
               let size = info[.size] as? NSNumber else { return nil }
         self.modified = modified
@@ -17,13 +18,16 @@ struct FileStamp: Equatable {
 
     /// A byte limit may land inside a multibyte character. Keep complete records after it.
     func tail(of path: String, maxBytes: UInt64 = 16_384) -> String? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        tailData(of: path, maxBytes: maxBytes).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    func tailData(of path: String, maxBytes: UInt64) -> Data? {
+        guard size > 0, let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? handle.close() }
         let length = min(size, maxBytes)
         do {
             try handle.seek(toOffset: size - length)
-            guard let data = try handle.read(upToCount: Int(length)) else { return nil }
-            return String(decoding: data, as: UTF8.self)
+            return try handle.read(upToCount: Int(length))
         } catch {
             return nil
         }

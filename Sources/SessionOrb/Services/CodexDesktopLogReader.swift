@@ -53,6 +53,7 @@ public final class CodexDesktopLogReader {
         let launchId: String?
         let isRunning: Bool
         let states: [String: CodexLiveThreadState]
+        let activity: [String: [ActivityStep]]
     }
 
     private let logsRoot: String
@@ -87,8 +88,30 @@ public final class CodexDesktopLogReader {
         return Snapshot(
             launchId: launchId,
             isRunning: running,
-            states: Self.reduceStates(events: events, now: now, isAppRunning: running)
+            states: Self.reduceStates(events: events, now: now, isAppRunning: running),
+            activity: Self.lifecycle(events)
         )
+    }
+
+    /// Remote hosts may expose only lifecycle notifications in the local desktop log.
+    private static func lifecycle(_ events: [CodexLogEvent]) -> [String: [ActivityStep]] {
+        let visible = events.compactMap { event -> (String, ActivityStep)? in
+            let step: ActivityStep
+            switch event.kind {
+            case .turnStarted: step = ActivityStep(.start, "开始处理本轮任务", event.timestamp)
+            case .reasoningProgress: return nil
+            case .waitingForUser(let detail): step = ActivityStep(.question, detail, event.timestamp)
+            case .turnCompleted: step = ActivityStep(.done, "本轮任务已完成", event.timestamp)
+            case .turnInterrupted: step = ActivityStep(.stopped, "已停止本轮任务", event.timestamp)
+            }
+            return (event.threadId, step)
+        }
+        var result = [String: [ActivityStep]]()
+        for (id, step) in visible.sorted(by: { ($0.1.time ?? .distantPast) < ($1.1.time ?? .distantPast) }) {
+            if step.kind == .start { result[id] = [] }
+            if result[id]?.last?.text != step.text { result[id, default: []].append(step) }
+        }
+        return result.mapValues { Array($0.suffix(SessionActivity.limit)) }
     }
 
     /// Discovers non-empty `codex-desktop-*-t0-*.log` files belonging to the most recent Codex Desktop session

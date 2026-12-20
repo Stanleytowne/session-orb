@@ -118,7 +118,7 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
         let isRemote = (hostVal?["kind"] as? String).map { $0 != "local" } ?? false
         let remoteLabel = hostVal?["label"] as? String ?? hostVal?["host"] as? String
 
-        return AgentSession(
+        var session = AgentSession(
             id: source.sessionID(sessionId),
             rawId: sessionId,
             source: .deepseekHarness,
@@ -132,6 +132,8 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
             updatedAt: updatedAt,
             jumpTarget: .deepseekHarnessSession(id: sessionId, title: title, workspacePath: cwd)
         )
+        session.activitySource = .deepSeek(projection: url, sessions: URL(fileURLWithPath: dshRoot + "/sessions"))
+        return session
     }
 
     public static func inferStatus(

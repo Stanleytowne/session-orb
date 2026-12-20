@@ -67,6 +67,7 @@ public struct OrbView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHoveredOrPinned)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("SessionOrb，\(store.activeSummaryText)")
+        .accessibilityHint("悬停查看会话，单击固定，拖动可移动悬浮球")
     }
 }
 
