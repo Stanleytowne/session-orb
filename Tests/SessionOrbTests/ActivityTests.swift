@@ -114,6 +114,34 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(reader.read(session), .init(origin: .status, steps: []))
     }
 
+    func testNewTurnTakesOverUntilTheTranscriptCatchesUp() throws {
+        let files = TestFiles()
+        var row = item()
+        let reader = ActivityReader()
+        let log = try files.write("""
+            {"timestamp":"2026-12-20T01:00:00Z","payload":{"type":"task_complete","last_agent_message":"Previous result"}}
+            """, to: "rollout.jsonl")
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T01:05:00Z"))
+        row.activitySource = .codex(log)
+        row.status = .done
+        XCTAssertEqual(reader.read(row).steps.last?.text, "Previous result")
+        row.status = .running
+        row.recentActivity = [ActivityStep(.start, "开始处理本轮任务", at)]
+        XCTAssertEqual(reader.read(row), SessionActivity(origin: .status, steps: row.recentActivity))
+        row.recentActivity = [.status(.running, at: at)]
+        XCTAssertEqual(reader.read(row).steps.map(\.kind), [.progress])
+        try files.write("""
+            {"timestamp":"2026-12-20T01:05:01Z","payload":{"type":"task_started"}}
+            {"timestamp":"2026-12-20T01:05:02Z","payload":{"type":"agent_message","phase":"commentary","message":"Checking layout"}}
+            """, to: "rollout.jsonl")
+        let current = reader.read(row)
+        XCTAssertEqual(current.origin, .transcript)
+        XCTAssertEqual(current.steps.last?.text, "Checking layout")
+        row.status = .waitingApproval
+        row.recentActivity.append(.status(.waitingApproval, at: at.addingTimeInterval(5)))
+        XCTAssertEqual(reader.read(row).steps.map(\.kind), [.start, .progress, .question])
+    }
+
     func testExcerptsRedactSensitivePatternsAndDiscardCodeBlocks() throws {
         let result = try XCTUnwrap(ActivityParser.excerpt("""
             **已处理** [说明](https://site.example/?key=test) token=secret1 password=secret2 /Users/private/Notes.md

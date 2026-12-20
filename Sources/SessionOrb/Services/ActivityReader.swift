@@ -18,17 +18,40 @@ final class ActivityReader {
     }
 
     func read(_ session: AgentSession) -> SessionActivity {
-        if let source = session.activitySource {
-            switch source {
-            case .codex(let url), .antigravity(let url):
-                if let activity = load(url, source: session.source) { return activity }
-            case .deepSeek(let projection, let sessions):
-                if zstd != nil, let file = sessionFile(projection: projection, root: sessions),
-                   let activity = load(file, source: .deepseekHarness) { return activity }
-                if let summary = load(projection, source: .deepseekHarness, summary: true) { return summary }
-            }
+        let events = Array(session.recentActivity.suffix(SessionActivity.limit))
+        guard let activity = localActivity(session) else { return SessionActivity(origin: .status, steps: events) }
+        guard let last = activity.steps.last, let time = last.time else { return activity }
+
+        // A desktop notification or hook can precede the next transcript flush.
+        // Reconcile it on every read, even when the same file stamp is cached.
+        let newer = events.filter { ($0.time ?? .distantPast).timeIntervalSince(time) > 1 }
+        guard let latest = newer.last else { return activity }
+        if let start = newer.lastIndex(where: { $0.kind == .start }) {
+            return SessionActivity(origin: .status, steps: Array(newer[start...]))
         }
-        return SessionActivity(origin: .status, steps: Array(session.recentActivity.suffix(SessionActivity.limit)))
+        if session.status.isActive, [.done, .reply, .stopped].contains(last.kind),
+           newer.contains(where: { $0.kind == .progress }) {
+            return SessionActivity(origin: .status, steps: newer)
+        }
+        if latest.kind != last.kind,
+           (latest.kind == .question && session.status == .waitingApproval) ||
+           (latest.kind == .error && session.status == .error) ||
+           (latest.kind == .stopped && !session.status.isActive) {
+            return SessionActivity(origin: activity.origin, steps: Array((activity.steps + [latest]).suffix(SessionActivity.limit)))
+        }
+        return activity
+    }
+
+    private func localActivity(_ session: AgentSession) -> SessionActivity? {
+        guard let source = session.activitySource else { return nil }
+        switch source {
+        case .codex(let url), .antigravity(let url):
+            return load(url, source: session.source)
+        case .deepSeek(let projection, let sessions):
+            if zstd != nil, let file = sessionFile(projection: projection, root: sessions),
+               let activity = load(file, source: .deepseekHarness) { return activity }
+            return load(projection, source: .deepseekHarness, summary: true)
+        }
     }
 
     private func load(_ url: URL, source: SessionSource, summary: Bool = false) -> SessionActivity? {
