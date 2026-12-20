@@ -27,7 +27,7 @@ SessionOrb 平时收敛成屏幕上的一颗 36 pt 半透明磨砂悬浮球，�
 
 | 客户端 | 本地会话 | 远程会话 | Side Chat | 状态识别方式 | 跳转方式 |
 | --- | :---: | :---: | :---: | --- | --- |
-| **Codex 桌面版** | ✅ | ✅（SSH / 托管远程主机） | ✅ 层级嵌套 | 本地 SQLite（`state_5.sqlite` + `.codex-global-state.sqlite`） | `codex://threads/<id>` 深度链接（远程自动带 `hostId`） |
+| **Codex 桌面版** | ✅ | ✅（SSH / 托管远程主机） | ✅ 层级嵌套 | 纯本地文件：SQLite（`sqlite/codex.db`、`state_5.sqlite`、`.codex-global-state.sqlite`）+ Codex 桌面端本地日志（`~/Library/Logs/com.openai.codex/`），**无需辅助功能** | `codex://threads/<id>` 深度链接（远程自动带 `hostId`） |
 | **Antigravity** | ✅ | ✅（通过辅助功能读取侧边栏） | ✅ 层级嵌套 | 本地 SQLite（`conversation_summaries.db`）、`annotations/*.pbtxt`、`transcript.jsonl`、侧边栏实时状态与可选 Hooks | 辅助功能侧边栏点击 + `Search Conversations` 兜底 + Side Chat 窗口切换 |
 | **DeepSeek Harness (DSH)** | ✅ | — | — | 本地会话缓存（`~/.dsh/storages/session_projcache/sessions/*.json`） | `dsh://session/<id>` 深度链接 + 侧边栏兜底 |
 
@@ -119,7 +119,8 @@ Sources/SessionOrb/
 │   ├── SessionAdapter.swift             # 统一适配器协议
 │   ├── SessionStore.swift               # 轮询调度、24 小时近期过滤、隐去/恢复与 Webhook 合并
 │   ├── SessionJumpService.swift         # 深度链接与辅助功能跳转路由
-│   ├── CodexAdapter.swift               # Codex 本地/远程 SQLite 与 Side Chat 适配器
+│   ├── CodexAdapter.swift               # Codex 统一目录（codex.db）、本地/远程 SQLite 与 Side Chat 适配器
+│   ├── CodexDesktopLogReader.swift      # 纯本地 Codex 桌面端日志回合生命周期状态机
 │   ├── AntigravityAdapter.swift         # Antigravity SQLite、pbtxt 子对话与实时侧边栏适配器
 │   ├── DeepSeekHarnessAdapter.swift     # DeepSeek Harness JSON 缓存适配器
 │   ├── SQLiteReader.swift               # 支持 WAL 安全快照回退的只读 SQLite3 封装

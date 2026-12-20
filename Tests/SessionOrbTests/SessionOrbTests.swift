@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import SessionOrb
 
@@ -234,5 +235,120 @@ final class SessionOrbTests: XCTestCase {
         XCTAssertEqual(AXSidebarNavigator.parseRelativeAge("23h"), 23 * 3600)
         XCTAssertEqual(AXSidebarNavigator.parseRelativeAge("5d"), 5 * 86400)
         XCTAssertNil(AXSidebarNavigator.parseRelativeAge("demo"))
+    }
+
+    func testCodexDesktopLogReaderLifecycleStateMachine() {
+        let tidRunning = "11111111-2222-7333-8444-555555555551"
+        let tidWaiting = "11111111-2222-7333-8444-555555555552"
+        let tidDone = "11111111-2222-7333-8444-555555555553"
+        let tidStopped = "11111111-2222-7333-8444-555555555554"
+
+        let sampleLog = """
+        2026-12-20T10:00:00.000Z info [host-app-server-manager] Reasoning summary turn-start config resolved conversationId=\(tidRunning)
+        2026-12-20T10:01:00.000Z info [host-app-server-manager] Reasoning summary item completed itemId=rs_1 summary=["**Refining layout CSS**"] summaryPartCount=1 threadId=\(tidRunning) turnId=t1
+        2026-12-20T10:02:00.000Z info [host-app-server-manager] Reasoning summary item completed itemId=rs_2 summary=[] summaryPartCount=0 threadId=\(tidRunning) turnId=t1
+        2026-12-20T10:00:30.000Z info [electron-message-handler] [desktop-notifications] show notification conversationId=\(tidWaiting) kind=question rendererWindowFocused=false
+        2026-12-20T10:00:10.000Z info [host-app-server-manager] Reasoning summary turn-start config resolved conversationId=\(tidDone)
+        2026-12-20T10:01:40.000Z info [electron-message-handler] [desktop-notifications] received turn-complete conversationId=\(tidDone) rendererWindowFocused=true
+        2026-12-20T10:00:15.000Z info [host-app-server-manager] Reasoning summary turn-start config resolved conversationId=\(tidStopped)
+        2026-12-20T10:00:50.000Z info [host-app-server-manager] Sending turn interrupt hostId=remote-ssh-discovered:devbox reason=user-stop threadId=\(tidStopped) turnId=t2
+        """
+
+        let events = CodexDesktopLogReader.parseLogEvents(from: sampleLog)
+        XCTAssertEqual(events.count, 8)
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let now = formatter.date(from: "2026-12-20T10:03:00.000Z")!
+
+        let states = CodexDesktopLogReader.reduceStates(events: events, now: now, isAppRunning: true)
+        XCTAssertEqual(states[tidRunning]?.status, .running)
+        // Empty reasoning summary preserves the previous meaningful step label
+        XCTAssertEqual(states[tidRunning]?.detail, "Refining layout CSS")
+        XCTAssertEqual(states[tidWaiting]?.status, .waitingApproval)
+        XCTAssertEqual(states[tidDone]?.status, .done)
+        XCTAssertEqual(states[tidStopped]?.status, .done)
+        XCTAssertEqual(states[tidStopped]?.detail, "已中止")
+
+        // If Codex Desktop is closed, running threads must decay rather than stick as ghosts
+        let closedStates = CodexDesktopLogReader.reduceStates(events: events, now: now, isAppRunning: false)
+        XCTAssertEqual(closedStates[tidRunning]?.status, .done)
+        XCTAssertEqual(closedStates[tidWaiting]?.status, .done)
+    }
+
+    func testCodexAdapterReadsCatalogDBAndLiveLogsForRemoteThreads() throws {
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("codex-adapter-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        let sqliteDir = tmpRoot.appendingPathComponent("sqlite", isDirectory: true)
+        try fm.createDirectory(at: sqliteDir, withIntermediateDirectories: true)
+        let dbPath = sqliteDir.appendingPathComponent("codex.db").path
+
+        let now = Date()
+        let tid = "aaaaaaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee"
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbPath, &db), SQLITE_OK)
+        let schemaSQL = """
+        CREATE TABLE local_thread_catalog_hosts (host_id TEXT PRIMARY KEY, host_kind TEXT NOT NULL);
+        CREATE TABLE local_thread_catalog (
+            host_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            display_title TEXT NOT NULL,
+            source_created_at REAL NOT NULL,
+            source_updated_at REAL NOT NULL,
+            cwd TEXT,
+            source_kind TEXT NOT NULL,
+            missing_candidate INTEGER NOT NULL DEFAULT 0,
+            source_recency_at REAL NOT NULL DEFAULT 0,
+            project_id TEXT,
+            PRIMARY KEY (host_id, thread_id)
+        );
+        INSERT INTO local_thread_catalog_hosts VALUES ('remote-ssh-discovered:devbox', 'ssh');
+        INSERT INTO local_thread_catalog VALUES (
+            'remote-ssh-discovered:devbox',
+            '\(tid)',
+            'Optimize WebGL shaders',
+            \(now.timeIntervalSince1970 - 600),
+            \(now.timeIntervalSince1970 - 120),
+            '/home/dev/projects/graphics-engine',
+            'vscode',
+            0,
+            \(now.timeIntervalSince1970 - 600),
+            NULL
+        );
+        """
+        XCTAssertEqual(sqlite3_exec(db, schemaSQL, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+
+        // Write a matching Codex Desktop daily log showing the remote thread is actively running right now
+        let logsRoot = tmpRoot.appendingPathComponent("logs", isDirectory: true)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let comps = cal.dateComponents([.year, .month, .day], from: now)
+        let dayDir = logsRoot.appendingPathComponent(String(format: "%04d/%02d/%02d", comps.year!, comps.month!, comps.day!), isDirectory: true)
+        try fm.createDirectory(at: dayDir, withIntermediateDirectories: true)
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let tsStr = iso.string(from: now.addingTimeInterval(-10))
+        let logContent = "\(tsStr) info [host-app-server-manager] Reasoning summary item completed itemId=rs_1 summary=[\"**Benchmarking frame times**\"] summaryPartCount=1 threadId=\(tid) turnId=turn1\n"
+        let logFile = dayDir.appendingPathComponent("codex-desktop-99999999-8888-7777-6666-555555555555-1234-t0-i1-000001-0.log")
+        try logContent.write(to: logFile, atomically: true, encoding: .utf8)
+
+        let reader = CodexDesktopLogReader(logsRoot: logsRoot.path, isAppRunningProvider: { true })
+        let adapter = CodexAdapter(codexRoot: tmpRoot.path, logReader: reader)
+        let sessions = adapter.fetchSessions(limit: 10)
+
+        XCTAssertEqual(sessions.count, 1)
+        let session = try XCTUnwrap(sessions.first)
+        XCTAssertEqual(session.title, "Optimize WebGL shaders")
+        XCTAssertEqual(session.subtitle, "graphics-engine")
+        XCTAssertTrue(session.isRemote)
+        XCTAssertEqual(session.remoteHostLabel, "devbox")
+        XCTAssertEqual(session.status, .running)
+        XCTAssertEqual(session.detail, "Benchmarking frame times")
+        XCTAssertEqual(session.jumpTarget, .codexThread(id: tid, hostId: "remote-ssh-discovered:devbox"))
     }
 }

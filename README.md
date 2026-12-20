@@ -27,7 +27,7 @@ SessionOrb stays out of your way as a translucent 36 pt floating orb on your scr
 
 | Tool | Local Sessions | Remote Sessions | Side Chats | Live Status Detection | Jump Method |
 | --- | :---: | :---: | :---: | --- | --- |
-| **Codex Desktop** | ✅ | ✅ (SSH / managed hosts) | ✅ Nested | Local SQLite (`state_5.sqlite` + `.codex-global-state.sqlite`) | `codex://threads/<id>` deep link (with `hostId` for remote) |
+| **Codex Desktop** | ✅ | ✅ (SSH / managed hosts) | ✅ Nested | Local SQLite (`sqlite/codex.db`, `state_5.sqlite`, `.codex-global-state.sqlite`) + Codex Desktop local logs (`~/Library/Logs/com.openai.codex/`) — **zero Accessibility needed** | `codex://threads/<id>` deep link (with `hostId` for remote) |
 | **Antigravity** | ✅ | ✅ (via Accessibility sidebar scan) | ✅ Nested | Local SQLite (`conversation_summaries.db`), `annotations/*.pbtxt`, `transcript.jsonl`, live Accessibility sidebar & optional Hooks | Accessibility sidebar click + Search Conversations fallback + side-chat tab activation |
 | **DeepSeek Harness (DSH)** | ✅ | — | — | Local session cache (`~/.dsh/storages/session_projcache/sessions/*.json`) | `dsh://session/<id>` deep link + sidebar fallback |
 
@@ -119,7 +119,8 @@ Sources/SessionOrb/
 │   ├── SessionAdapter.swift             # Common protocol for all AI tool adapters
 │   ├── SessionStore.swift               # Polling loop, 24h relevance filter, hide/unhide & webhook merge
 │   ├── SessionJumpService.swift         # Deep-link & Accessibility conversation jump routing
-│   ├── CodexAdapter.swift               # Codex local + remote SQLite & side-chat adapter
+│   ├── CodexAdapter.swift               # Codex catalog (codex.db), local/remote SQLite & side-chat adapter
+│   ├── CodexDesktopLogReader.swift      # Pure-local Codex Desktop log turn lifecycle state machine
 │   ├── AntigravityAdapter.swift         # Antigravity SQLite, pbtxt side-chats & live AX adapter
 │   ├── DeepSeekHarnessAdapter.swift     # DeepSeek Harness JSON session cache adapter
 │   ├── SQLiteReader.swift               # WAL-safe read-only SQLite3 C wrapper (with snapshot fallback)

@@ -3,39 +3,95 @@ import Foundation
 public final class CodexAdapter: SessionAdapter {
     public let source: SessionSource = .codex
     private let codexRoot: String
+    private let logReader: CodexDesktopLogReader
 
-    public init(codexRoot: String = NSHomeDirectory() + "/.codex") {
+    public init(
+        codexRoot: String = NSHomeDirectory() + "/.codex",
+        logReader: CodexDesktopLogReader = CodexDesktopLogReader()
+    ) {
         self.codexRoot = codexRoot
+        self.logReader = logReader
     }
 
     public func fetchSessions(limit: Int = 20) -> [AgentSession] {
+        let now = Date()
+        let globalMeta = loadGlobalStateMetadata()
+        let liveLogStates = logReader.readLiveStates(now: now)
+
         var sessionsById: [String: AgentSession] = [:]
 
-        // 1. Local sessions from state_5.sqlite
-        for session in fetchLocalSessions(limit: limit) {
+        // 1. Unified catalog from ~/.codex/sqlite/codex.db (authoritative clean titles + remote/local hosts)
+        for session in fetchCatalogSessions(limit: max(limit, 30), meta: globalMeta, now: now) {
             sessionsById[session.rawId] = session
         }
 
-        // 2. Remote SSH / managed sessions from .codex-global-state.sqlite
-        for session in fetchRemoteSessions(limit: limit) {
-            if let existing = sessionsById[session.rawId] {
-                // Keep richer title if local DB had one, but preserve remote host metadata and newer timestamp
+        // 2. Local sessions & attached side chats from ~/.codex/state_5.sqlite
+        for localSession in fetchLocalSessions(limit: limit, now: now) {
+            if let existing = sessionsById[localSession.rawId] {
                 var merged = existing
-                if session.updatedAt > merged.updatedAt {
-                    merged.updatedAt = session.updatedAt
-                    if session.status.isActive {
-                        merged.status = session.status
-                    }
+                // Prefer catalog display_title when present, otherwise local title
+                if merged.title.isEmpty {
+                    merged.title = localSession.title
                 }
-                if session.isRemote {
-                    merged.isRemote = true
-                    merged.remoteHostLabel = session.remoteHostLabel
-                    merged.jumpTarget = session.jumpTarget
+                if localSession.updatedAt > merged.updatedAt {
+                    merged.updatedAt = localSession.updatedAt
                 }
-                sessionsById[session.rawId] = merged
+                if localSession.status.isActive || !merged.status.isActive {
+                    merged.status = localSession.status
+                    merged.detail = localSession.detail
+                }
+                if !localSession.sideChats.isEmpty {
+                    merged.sideChats = localSession.sideChats
+                }
+                sessionsById[localSession.rawId] = merged
             } else {
-                sessionsById[session.rawId] = session
+                sessionsById[localSession.rawId] = localSession
             }
+        }
+
+        // 3. Fallback remote sessions from ~/.codex/.codex-global-state.sqlite (for older Codex versions without codex.db)
+        for remoteSession in buildGlobalStateRemoteSessions(meta: globalMeta, limit: limit, now: now) {
+            if let existing = sessionsById[remoteSession.rawId] {
+                var merged = existing
+                if remoteSession.updatedAt > merged.updatedAt {
+                    merged.updatedAt = remoteSession.updatedAt
+                }
+                if remoteSession.isRemote && !merged.isRemote {
+                    merged.isRemote = true
+                    merged.remoteHostLabel = remoteSession.remoteHostLabel
+                    merged.jumpTarget = remoteSession.jumpTarget
+                }
+                sessionsById[remoteSession.rawId] = merged
+            } else {
+                sessionsById[remoteSession.rawId] = remoteSession
+            }
+        }
+
+        // 4. Overlay authoritative real-time turn lifecycle state from Codex Desktop local logs
+        for (rawId, var session) in sessionsById {
+            if let live = liveLogStates[rawId] {
+                session = applyLiveLogState(
+                    live,
+                    to: session,
+                    userActivityDate: globalMeta.userActivityDates[rawId],
+                    now: now
+                )
+            }
+            if !session.sideChats.isEmpty {
+                session.sideChats = session.sideChats.map { child in
+                    if let live = liveLogStates[child.rawId] {
+                        return applyLiveLogState(
+                            live,
+                            to: child,
+                            userActivityDate: globalMeta.userActivityDates[child.rawId],
+                            now: now
+                        )
+                    }
+                    return child
+                }
+                session.sideChats.sort(by: AgentSession.sortOrder)
+            }
+            sessionsById[rawId] = session
         }
 
         return Array(sessionsById.values)
@@ -44,7 +100,132 @@ public final class CodexAdapter: SessionAdapter {
             .map { $0 }
     }
 
-    private func fetchLocalSessions(limit: Int) -> [AgentSession] {
+    private func applyLiveLogState(
+        _ live: CodexLiveThreadState,
+        to session: AgentSession,
+        userActivityDate: Date?,
+        now: Date
+    ) -> AgentSession {
+        var updated = session
+        if live.lastEventAt > updated.updatedAt {
+            updated.updatedAt = live.lastEventAt
+        }
+
+        switch live.status {
+        case .running:
+            updated.status = .running
+            updated.detail = live.detail ?? (updated.isRemote ? "远程运行中" : "思考中")
+        case .waitingApproval:
+            // If user already submitted a reply after the question notification, transition back to running
+            if let userActivityDate, userActivityDate > live.lastEventAt.addingTimeInterval(2),
+               now.timeIntervalSince(userActivityDate) < 300 {
+                updated.status = .running
+                updated.detail = updated.isRemote ? "远程运行中" : "思考中"
+            } else {
+                updated.status = .waitingApproval
+                updated.detail = live.detail ?? "等待你的回答"
+            }
+        case .done:
+            // Turn-complete / interrupt is authoritative over heuristic recency timers
+            if updated.isRemote || live.lastEventAt >= updated.updatedAt.addingTimeInterval(-10) {
+                let age = now.timeIntervalSince(updated.updatedAt)
+                updated.status = age < 7200 ? .done : .idle
+                updated.detail = live.detail
+            }
+        case .idle, .error:
+            if updated.isRemote {
+                updated.status = live.status
+                updated.detail = live.detail
+            }
+        }
+        return updated
+    }
+
+    // MARK: - Source 1: ~/.codex/sqlite/codex.db (local_thread_catalog)
+
+    private func fetchCatalogSessions(
+        limit: Int,
+        meta: GlobalStateMetadata,
+        now: Date
+    ) -> [AgentSession] {
+        let catalogDbPath = codexRoot + "/sqlite/codex.db"
+        guard let reader = SQLiteReader(path: catalogDbPath) else { return [] }
+
+        let sql = """
+        SELECT c.host_id, c.thread_id, c.display_title, c.source_updated_at, c.source_recency_at,
+               c.cwd, c.project_id, c.source_kind, h.host_kind
+        FROM local_thread_catalog c
+        LEFT JOIN local_thread_catalog_hosts h ON h.host_id = c.host_id
+        WHERE c.missing_candidate = 0
+          AND COALESCE(h.host_kind, CASE WHEN c.host_id LIKE 'chatgpt:%' THEN 'chatgpt' ELSE 'local' END) != 'chatgpt'
+          AND COALESCE(c.source_kind, '') != 'chatgpt'
+        ORDER BY MAX(c.source_updated_at, c.source_recency_at) DESC
+        LIMIT \(limit);
+        """
+
+        var sessions: [AgentSession] = []
+        reader.query(sql) { stmt in
+            guard let hostId = SQLiteReader.string(stmt, 0), !hostId.isEmpty,
+                  let threadId = SQLiteReader.string(stmt, 1), !threadId.isEmpty else {
+                return
+            }
+            let displayTitle = SQLiteReader.string(stmt, 2) ?? ""
+            let rawUpdated = SQLiteReader.double(stmt, 3)
+            let rawRecency = SQLiteReader.double(stmt, 4)
+            let cwd = SQLiteReader.string(stmt, 5) ?? ""
+            let projectId = SQLiteReader.string(stmt, 6)
+
+            let updatedSec = Self.normalizeEpochSeconds(max(rawUpdated, rawRecency))
+            let updatedAt: Date
+            if updatedSec > 1_700_000_000 {
+                updatedAt = Date(timeIntervalSince1970: updatedSec)
+            } else if let uuidDate = Self.decodeUUIDv7Timestamp(threadId) {
+                updatedAt = uuidDate
+            } else {
+                return
+            }
+
+            let isRemote = hostId != "local"
+            let hostLabel = isRemote ? meta.displayName(forHostId: hostId) : nil
+            let projectLabel = projectId.flatMap { meta.remoteProjects[$0]?.label }
+            let cwdName = cwd.isEmpty ? nil : URL(fileURLWithPath: cwd).lastPathComponent
+            let subtitle: String?
+            if let projectLabel, !projectLabel.isEmpty {
+                subtitle = projectLabel
+            } else if let cwdName, !cwdName.isEmpty {
+                subtitle = cwdName
+            } else {
+                subtitle = hostLabel
+            }
+
+            let fallbackTitle = subtitle ?? (isRemote ? "远程会话" : "Codex 会话")
+            let title = AgentSession.cleanTitle(displayTitle, fallback: fallbackTitle)
+
+            let age = now.timeIntervalSince(updatedAt)
+            let status: SessionStatus = age < 7200 ? .done : .idle
+
+            sessions.append(AgentSession(
+                id: "codex:\(threadId)",
+                rawId: threadId,
+                source: .codex,
+                title: title,
+                subtitle: subtitle,
+                workspace: cwd.isEmpty ? nil : cwd,
+                status: status,
+                detail: nil,
+                isRemote: isRemote,
+                remoteHostLabel: hostLabel,
+                updatedAt: updatedAt,
+                jumpTarget: .codexThread(id: threadId, hostId: isRemote ? hostId : nil)
+            ))
+        }
+
+        return sessions
+    }
+
+    // MARK: - Source 2: ~/.codex/state_5.sqlite (Local Threads & Side Chats)
+
+    private func fetchLocalSessions(limit: Int, now: Date) -> [AgentSession] {
         let dbPath = codexRoot + "/state_5.sqlite"
         guard let reader = SQLiteReader(path: dbPath) else { return [] }
 
@@ -74,7 +255,6 @@ public final class CodexAdapter: SessionAdapter {
 
         var topLevelById: [String: AgentSession] = [:]
         var sideChatsByParentId: [String: (parentTitle: String, parentCwd: String, items: [AgentSession])] = [:]
-        let now = Date()
 
         reader.query(sql) { stmt in
             guard let id = SQLiteReader.string(stmt, 0), !id.isEmpty else { return }
@@ -183,7 +363,6 @@ public final class CodexAdapter: SessionAdapter {
     ) -> (SessionStatus, String?) {
         let age = now.timeIntervalSince(updatedAt)
 
-        // Check tail of uncompressed .jsonl rollout if recently touched
         if age < 1800, !rolloutPath.isEmpty, rolloutPath.hasSuffix(".jsonl"),
            let tailInfo = inspectRolloutTail(path: rolloutPath, now: now) {
             return tailInfo
@@ -251,9 +430,30 @@ public final class CodexAdapter: SessionAdapter {
         return nil
     }
 
-    private func fetchRemoteSessions(limit: Int) -> [AgentSession] {
+    // MARK: - Source 3: ~/.codex/.codex-global-state.sqlite (Host Names & Fallback)
+
+    private struct GlobalStateMetadata {
+        var hostDisplayNames: [String: String] = [:]
+        var remoteProjects: [String: (label: String, path: String, hostId: String)] = [:]
+        var promptTitles: [String: String] = [:]
+        var remoteActivityMs: [String: (hostId: String, ms: Double)] = [:]
+        var userActivityDates: [String: Date] = [:]
+        var assignments: [String: (projectId: String?, hostId: String)] = [:]
+
+        func displayName(forHostId hostId: String) -> String {
+            if let known = hostDisplayNames[hostId], !known.isEmpty {
+                return known
+            }
+            return hostId
+                .replacingOccurrences(of: "remote-ssh-discovered:", with: "")
+                .replacingOccurrences(of: "remote-control:", with: "")
+        }
+    }
+
+    private func loadGlobalStateMetadata() -> GlobalStateMetadata {
+        var meta = GlobalStateMetadata()
         let globalDbPath = codexRoot + "/.codex-global-state.sqlite"
-        guard let reader = SQLiteReader(path: globalDbPath) else { return [] }
+        guard let reader = SQLiteReader(path: globalDbPath) else { return meta }
 
         var rawSettings: [String: String] = [:]
         let keys = [
@@ -270,21 +470,17 @@ public final class CodexAdapter: SessionAdapter {
             }
         }
 
-        // Parse host display names
-        var hostDisplayNames: [String: String] = [:]
         if let str = rawSettings["codex-managed-remote-connections"],
            let data = str.data(using: .utf8),
            let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
             for item in arr {
                 if let hostId = item["hostId"] as? String {
                     let name = (item["displayName"] as? String) ?? (item["alias"] as? String) ?? hostId
-                    hostDisplayNames[hostId] = name
+                    meta.hostDisplayNames[hostId] = name
                 }
             }
         }
 
-        // Parse remote project labels & paths
-        var remoteProjects: [String: (label: String, path: String, hostId: String)] = [:]
         if let str = rawSettings["remote-projects"],
            let data = str.data(using: .utf8),
            let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
@@ -293,12 +489,11 @@ public final class CodexAdapter: SessionAdapter {
                     let label = (item["label"] as? String) ?? ""
                     let path = (item["remotePath"] as? String) ?? ""
                     let hostId = (item["hostId"] as? String) ?? ""
-                    remoteProjects[pid] = (label, path, hostId)
+                    meta.remoteProjects[pid] = (label, path, hostId)
                 }
             }
         }
 
-        // Also read pending-side-chat-title:["hostId","threadId"] entries for cached side-chat titles
         var pendingSideChatTitles: [String: String] = [:]
         reader.query("SELECT key, value FROM settings WHERE key LIKE 'pending-side-chat-title:%';") { stmt in
             guard let k = SQLiteReader.string(stmt, 0),
@@ -315,55 +510,60 @@ public final class CodexAdapter: SessionAdapter {
             }
         }
 
-        // Parse prompt-history for best-effort fallback titles
-        var promptTitles: [String: String] = [:]
         if let str = rawSettings["prompt-history"],
            let data = str.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: [[String: Any]]] {
             for (tid, entries) in dict {
                 if let last = entries.last, let md = last["markdown"] as? String, !md.isEmpty {
-                    promptTitles[tid] = md
+                    meta.promptTitles[tid] = md
                 }
             }
         }
-        for (tid, title) in pendingSideChatTitles where promptTitles[tid] == nil {
-            promptTitles[tid] = title
+        for (tid, title) in pendingSideChatTitles where meta.promptTitles[tid] == nil {
+            meta.promptTitles[tid] = title
         }
 
-        // Parse recent remote user activity times: key format '["hostId","threadId"]' -> ms
-        var remoteActivityMs: [String: (hostId: String, ms: Double)] = [:]
         if let str = rawSettings["thread-user-activity-times-v1"],
            let data = str.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Double] {
             for (compositeKey, ms) in dict {
                 if let keyData = compositeKey.data(using: .utf8),
                    let pair = try? JSONSerialization.jsonObject(with: keyData) as? [String],
-                   pair.count == 2, pair[0] != "local" {
-                    remoteActivityMs[pair[1]] = (pair[0], ms)
+                   pair.count == 2 {
+                    let tid = pair[1]
+                    let date = Date(timeIntervalSince1970: ms / 1000.0)
+                    meta.userActivityDates[tid] = date
+                    if pair[0] != "local" {
+                        meta.remoteActivityMs[tid] = (pair[0], ms)
+                    }
                 }
             }
         }
 
-        // Parse thread-project-assignments for remote threads
-        var assignments: [String: (projectId: String?, hostId: String)] = [:]
         if let str = rawSettings["thread-project-assignments"],
            let data = str.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
             for (tid, info) in dict {
                 if let hostId = info["hostId"] as? String, hostId != "local" {
-                    assignments[tid] = (info["projectId"] as? String, hostId)
+                    meta.assignments[tid] = (info["projectId"] as? String, hostId)
                 }
             }
         }
 
-        // Collect all known remote thread IDs
-        let allRemoteIds = Set(remoteActivityMs.keys).union(assignments.keys)
-        let now = Date()
+        return meta
+    }
+
+    private func buildGlobalStateRemoteSessions(
+        meta: GlobalStateMetadata,
+        limit: Int,
+        now: Date
+    ) -> [AgentSession] {
+        let allRemoteIds = Set(meta.remoteActivityMs.keys).union(meta.assignments.keys)
         var sessions: [AgentSession] = []
 
         for tid in allRemoteIds {
-            let activity = remoteActivityMs[tid]
-            let assignment = assignments[tid]
+            let activity = meta.remoteActivityMs[tid]
+            let assignment = meta.assignments[tid]
             guard let hostId = activity?.hostId ?? assignment?.hostId else { continue }
 
             let updatedAt: Date
@@ -375,8 +575,8 @@ public final class CodexAdapter: SessionAdapter {
                 continue
             }
 
-            let projectInfo = assignment?.projectId.flatMap { remoteProjects[$0] }
-            let hostLabel = hostDisplayNames[hostId] ?? hostId.replacingOccurrences(of: "remote-ssh-discovered:", with: "")
+            let projectInfo = assignment?.projectId.flatMap { meta.remoteProjects[$0] }
+            let hostLabel = meta.displayName(forHostId: hostId)
 
             let fallbackTitle: String
             if let projLabel = projectInfo?.label, !projLabel.isEmpty {
@@ -386,7 +586,7 @@ public final class CodexAdapter: SessionAdapter {
             }
 
             let title: String
-            if let prompt = promptTitles[tid] {
+            if let prompt = meta.promptTitles[tid] {
                 title = AgentSession.cleanTitle(prompt, fallback: fallbackTitle)
             } else {
                 title = fallbackTitle
@@ -395,7 +595,7 @@ public final class CodexAdapter: SessionAdapter {
             let age = now.timeIntervalSince(updatedAt)
             let status: SessionStatus
             let detail: String?
-            if activity != nil && age < 45 {
+            if activity != nil && age < 30 {
                 status = .running
                 detail = "远程活跃中"
             } else if age < 7200 {
@@ -426,6 +626,10 @@ public final class CodexAdapter: SessionAdapter {
             .sorted(by: AgentSession.sortOrder)
             .prefix(limit)
             .map { $0 }
+    }
+
+    private static func normalizeEpochSeconds(_ value: Double) -> TimeInterval {
+        value > 1_000_000_000_000 ? value / 1000.0 : value
     }
 
     /// Decodes the 48-bit millisecond Unix timestamp embedded in UUIDv7 strings.

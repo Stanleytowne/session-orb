@@ -88,6 +88,10 @@ public final class SQLiteReader {
         sqlite3_column_int64(stmt, col)
     }
 
+    public static func double(_ stmt: OpaquePointer, _ col: Int32) -> Double {
+        sqlite3_column_double(stmt, col)
+    }
+
     private static func openURI(path: String, immutable: Bool) -> OpaquePointer? {
         let encodedPath = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         let uri = immutable
@@ -136,7 +140,9 @@ public final class SQLiteReader {
     private static func probe(_ db: OpaquePointer) -> Bool {
         var stmt: OpaquePointer?
         let rc = sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master LIMIT 1;", -1, &stmt, nil)
-        if let stmt { sqlite3_finalize(stmt) }
-        return rc == SQLITE_OK
+        guard rc == SQLITE_OK, let stmt else { return false }
+        defer { sqlite3_finalize(stmt) }
+        let stepRC = sqlite3_step(stmt)
+        return stepRC == SQLITE_ROW || stepRC == SQLITE_DONE
     }
 }
