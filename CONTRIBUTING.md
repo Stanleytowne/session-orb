@@ -1,46 +1,47 @@
 # Contributing to SessionOrb
 
-Thanks for your interest in contributing to SessionOrb!
+Use macOS 14 or later with Swift 5.9+ from Xcode or the Command Line Tools.
 
-## Development Setup
-
-Requirements:
-- macOS 14.0+
-- Swift 5.9+ (via Xcode or Command Line Tools)
-
-Clone the repository and run the unit test suite:
+## Development
 
 ```bash
 git clone https://github.com/Stanleytowne/session-orb.git
 cd session-orb
 swift test
-```
-
-Build and run the app bundle locally:
-
-```bash
 ./scripts/build_app.sh
 open dist/SessionOrb.app
 ```
 
-To enable the local debug endpoint (`GET http://127.0.0.1:47821/debug`) during development:
+The default suite uses temporary fixtures. It tests committed WAL reads, partial and rotated logs, nested sessions, stale events, preview privacy, layout and a loopback server on an ephemeral port. The DSH decoder test exercises a compressed stream when `zstd` is installed and always checks fallback behavior.
+
+For an optional local smoke test, run the following from a signed-in macOS desktop. It enables read-only checks against installed client data and an offscreen AppKit window lifecycle test. Missing client data can result in skipped tests.
+
+```bash
+SESSION_ORB_LIVE_TESTS=1 swift test -c release -Xswiftc -warnings-as-errors
+```
+
+Quit any existing instance before testing a different bundle. To enable the local diagnostic endpoint temporarily, run the executable directly.
 
 ```bash
 SESSION_ORB_DEBUG=1 ./dist/SessionOrb.app/Contents/MacOS/SessionOrb
 ```
 
-## Adding a New AI Tool Adapter
+`GET http://127.0.0.1:47821/debug` may include session titles, IDs and a navigation trace. Omit those from issue reports. Restart normally to disable the endpoint.
 
-SessionOrb keeps every AI client integration isolated behind the `SessionAdapter` protocol (`Sources/SessionOrb/Services/SessionAdapter.swift`):
+## Adding a client
 
-1. Add a new case to `SessionSource` in `Sources/SessionOrb/Models/AgentSession.swift` (and a matching filter in `SessionFilter` if desired).
-2. Add icon lookup support in `Sources/SessionOrb/UI/AppIconProvider.swift`.
-3. Create a new adapter conforming to `SessionAdapter` under `Sources/SessionOrb/Services/`.
-4. Register the adapter in `SessionStore` and add jump handling in `SessionJumpService`.
-5. Add unit tests in `Tests/SessionOrbTests/SessionOrbTests.swift` using synthetic fixtures (never real user data or local machine paths).
+1. Define the source in `Models/AgentSession.swift` and a filter in `Services/SessionStore.swift`. Use `SessionSource.sessionID(_:)` to keep file and event identities consistent.
+2. Implement `SessionAdapter` in `Services/`. Return metadata and local activity locations from the adapter. Keep transcript parsing for the preview off the polling path.
+3. Register the adapter in `SessionStore` and define the click route in `SessionJumpService`. Prefer an officially handled deep link when available. Activation alone should preserve the unread state.
+4. For hover support, add a source to `Models/SessionActivity.swift` and allowlisted event parsing to `ActivityParser`. Return a summary or status history when detailed records are unavailable.
+5. Add native icon lookup in `UI/AppIconProvider.swift` and tests in `Tests/SessionOrbTests/`. Use fabricated names and paths in fixtures and screenshots.
 
-## Design Principles
+Keep client data local. Read databases through `SQLiteReader` and avoid changes to client files or preferences. Keep Accessibility optional. Verify behavior with permissions disabled, long titles, nested activity and both system appearances.
 
-- **Zero external dependencies** — stick to Swift standard library and native macOS frameworks (`SwiftUI`, `AppKit`, `Network`, `sqlite3`).
-- **Generic & privacy-first** — never hardcode personal paths, hostnames, credentials, or machine-specific SSH workarounds.
-- **Non-intrusive** — never mutate another AI tool's database or files; read databases via `SQLiteReader` (read-only / WAL-safe snapshot copy).
+## Manual interaction checks
+
+- Hover briefly across several sessions, then stay on one row. Only that row should show a preview.
+- Keep a running row under the pointer while the underlying activity changes. The newest step should update without taking keyboard focus.
+- Leave the list, change filters, open the menu and hide the orb. No preview should remain.
+- Move the orb near either screen edge, pin the list and switch between tall and short filters. The preview should remain clear of the list.
+- Check the two menu switches independently. Disabling Accessibility should leave local sessions and local activity available.

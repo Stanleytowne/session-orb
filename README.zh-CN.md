@@ -1,157 +1,84 @@
 # SessionOrb
 
-[English](README.md) | **简体中文**
+[English](README.md) · **简体中文**
 
-一个轻量、原生的 macOS 悬浮球小工具，用于统一监控 **Codex**、**Antigravity** 和 **DeepSeek Harness (DSH)** 中正在进行或近期活跃的 AI 会话——实时展示工作状态、自动归组 Side Chat，并支持一键精准跳转回对应对话。
+在 macOS 桌面上用一颗悬浮球查看 **Codex、Antigravity 和 DeepSeek Harness（DSH）** 的任务。指针停在会话上，就能看到这个 Agent 最近做了什么。
 
-完全基于原生 Swift 5.9、SwiftUI 与 AppKit 构建，零第三方依赖。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
+  <img src="docs/preview-light.png" width="868" alt="指针停在 Codex 会话上，列表左侧显示读文件、改代码、运行测试和最新进展">
+</picture>
 
----
+上图使用模拟会话。[浅色预览](docs/preview-light.png) · [深色预览](docs/preview-dark.png)
 
-## 为什么做 SessionOrb？
+## 使用
 
-同时在多个 AI 客户端里并行跑多个任务时，很容易忘记哪个会话正在等你批准权限、哪个还在后台运行、哪个已经跑完。
+- **悬停在球上**展开列表。单击球或图钉可固定，拖动球可以移动它。菜单栏支持隐藏、恢复和重置位置。
+- **悬停在主会话或子会话上**约 0.36 秒，旁边会展开最多 5 条活动。越靠下的记录越新。停留时约每 2.5 秒检查更新，移开即收起。预览不切换窗口，也不标记已读。
+- **点击会话**打开对应应用。可在行尾或右键菜单隐藏会话、标记已读。已隐藏的会话不计入球上的数字，可从右上角 `…` 菜单恢复。
+- **筛选近期或进行中**，也可以单独看某个客户端。近期列表优先显示待确认、运行中、待查收和出错的会话，通常保留 24 小时内最近的 8 组。安静时会补入少量 72 小时内的记录。需要关注的会话超过 8 组时仍会显示。
 
-SessionOrb 平时收敛成屏幕上的一颗 36 pt 半透明磨砂悬浮球，不打扰你的主工作流：
+球上的数字对应优先级最高的一类。橙色表示待确认，蓝色表示运行中，绿色表示待查收。红色感叹号表示出错，灰绿色对勾表示已完成，灰色空心圆表示空闲。
 
-- **一眼看懂全局状态** — 任意会话需要你确认时呈琥珀色，运行中呈蓝色，刚完成尚未查收时呈亮翡翠绿「待查收」（带角标计数，点击跳转或客户端内阅读后自动消掉），已读完成呈柔和绿，空闲时呈低干扰浅灰。
-- **悬停展开、移开即收** — 鼠标移到悬浮球上立即展开近期工作列表（默认聚焦 24 小时内的活跃与近期任务，避免历史对话刷屏），移开后迅速收起；也可以点击图钉按钮固定展开。
-- **一键精准跳转** — 点击任意主对话或 Side Chat，直接唤起对应客户端并切到目标会话。
-- **Side Chat 层级归组** — Codex 与 Antigravity 的 Side Chat / By-the-way 子对话会自动收纳在主对话下方，并把活跃状态向上汇总排序。
-- **按需隐去干扰会话** — 鼠标悬停在任意条目上即可一键隐去暂时不关心的对话（持久化保存，随时可在菜单中查看或恢复）。
-- **纯本地运行、零外部依赖** — 直接读取本地 SQLite / JSON 元数据，可选接收 `127.0.0.1:47821` 的本地 Webhook 事件，不上传任何数据。
+### 悬停预览
 
----
+预览默认开启。演示或共享屏幕时，可以从面板 `…` 菜单或菜单栏关闭 **悬停预览最近活动**。此开关与辅助功能权限相互独立。
 
-## 支持的 AI 客户端
+| 预览标题 | 可见内容 |
+| --- | --- |
+| 最近活动 | 从本机记录中提取最近的文件操作、搜索、测试、确认请求、进展或答复片段。能识别本轮起点时，预览会停在这个起点。 |
+| 会话摘要 | DSH 详细日志暂时不可读时，使用本地任务清单和可读的答复摘要。 |
+| 状态记录 | 本机只有开始、等待、完成等状态，或暂时没有可用步骤。远程会话常见这种情况。 |
 
-| 客户端 | 本地会话 | 远程会话 | Side Chat | 状态识别方式 | 跳转方式 |
-| --- | :---: | :---: | :---: | --- | --- |
-| **Codex 桌面版** | ✅ | ✅（SSH / 托管远程主机） | ✅ 层级嵌套 | 纯本地文件：SQLite（`sqlite/codex.db`、`state_5.sqlite`、`.codex-global-state.sqlite`）+ Codex 桌面端本地日志（`~/Library/Logs/com.openai.codex/`），**无需辅助功能** | `codex://threads/<id>` 深度链接（远程自动带 `hostId`） |
-| **Antigravity** | ✅ | ✅（通过辅助功能读取侧边栏） | ✅ 层级嵌套 | 本地 SQLite（`conversation_summaries.db`）、`annotations/*.pbtxt`、`transcript.jsonl`、侧边栏实时状态与可选 Hooks | 辅助功能侧边栏点击 + `Search Conversations` 兜底 + Side Chat 窗口切换 |
-| **DeepSeek Harness (DSH)** | ✅ | — | — | 本地会话缓存（`~/.dsh/storages/session_projcache/sessions/*.json`） | `dsh://session/<id>` 深度链接 + 侧边栏兜底 |
+预览只在停留后按需读取，按事件类型提取字段。不会把整段命令、终端输出、用户输入事件或内部推理放进时间线。文件名、会话标题、Agent 的可见回复仍可能包含项目内容。预览使用内存缓存，SessionOrb 不另存轨迹文件，也不把会话提交给外部模型。
 
-### 关于 Antigravity 远程会话的说明
+## 数据来源与权限
 
-Antigravity 的远程会话（`rc~...`）仅在客户端内存中流式同步，不会落盘到本地 SQLite。为了保持项目完全通用、避免强绑定个人机器的 SSH 轮询方案，SessionOrb 会在你授予 macOS 辅助功能权限且 Antigravity 窗口处于打开状态时，直接从其侧边栏识别活跃的远程会话与运行态，并在切换 macOS 桌面空间（Space）时保留缓存。
+| 客户端 | 本地状态与活动 | 点击后的行为 |
+| --- | --- | --- |
+| Codex | `~/.codex/` 下的会话目录、SQLite、JSONL 记录，以及 `~/Library/Logs/com.openai.codex/` 的增量事件。支持本地会话、远程主机及子会话。 | 使用 `codex://threads/<id>`，远程带 `hostId`。由 macOS 转给已注册的应用，无需辅助功能。 |
+| Antigravity | `conversation_summaries.db`、`annotations/*.pbtxt`、`transcript.jsonl` 及可选的本机 Hook。本机缺少的远程会话可以从已打开的侧栏补充。 | 通过辅助功能匹配侧栏和子会话。必要时尝试空白的会话搜索框。未授权时仅打开应用。 |
+| DSH | `~/.dsh/storages/session_projcache/sessions/` 的 JSON 和归档列表。悬停时可用已安装的 `zstd` 读取 v4 压缩日志。 | 有辅助功能时尝试匹配侧栏，未授权时仅打开应用。 |
 
----
+三种客户端的本地状态和悬停预览均可在关闭 **使用辅助功能** 后工作。启用此开关且已获系统授权时，后台只对 Antigravity 远程侧栏做补充扫描，间隔至少 10 秒。切换桌面导致侧栏暂时为空时，记录最多保留约 90 秒。会话标题重复、项目折叠或客户端界面改版可能影响定位。
 
-## 环境要求
+首次需要权限时，在面板里选 **授权辅助功能…**，或前往 **系统设置 → 隐私与安全性 → 辅助功能**。应用不会自动切换系统权限，也不会借用剪贴板或模拟全局按键。
 
-- **macOS 14.0 (Sonoma)** 及以上
-- **Xcode Command Line Tools** / Swift 5.9+（源码构建需要）
-- **macOS 辅助功能权限**（可选，推荐开启以获得 Antigravity 精确跳转与远程会话识别）
+## 构建与运行
 
----
-
-## 快速开始
-
-### 1. 克隆并构建
+需要 macOS 14 或更新版本，以及带 Swift 5.9+ 的 Xcode 或命令行工具。使用 SwiftUI、AppKit 和系统 SQLite，无需下载 Swift 包依赖。
 
 ```bash
 git clone https://github.com/Stanleytowne/session-orb.git
 cd session-orb
 ./scripts/build_app.sh
-```
-
-脚本会编译 release 可执行文件并打包生成 `dist/SessionOrb.app`。
-
-### 2. 启动运行
-
-```bash
 open dist/SessionOrb.app
 ```
 
-也可以将 `dist/SessionOrb.app` 拖入 `/Applications`，并在 **系统设置 → 通用 → 登录项** 中加入开机自启。
+构建脚本生成图标、打包并校验签名。它优先使用本机的 Apple Development 身份，找不到时使用临时签名。可用 `SESSION_ORB_SIGN_IDENTITY` 和 `SESSION_ORB_BUNDLE_ID` 覆盖默认值。可以将应用拖到「应用程序」目录。更新前请先退出旧实例。
 
-### 3. 开启辅助功能权限（推荐用于 Antigravity）
+读取 DSH 详细日志时会检查 `/opt/homebrew/bin/zstd`、`/usr/local/bin/zstd` 和 `/usr/bin/zstd`。缺少解码工具、日志损坏或超过读取上限时，仍可使用本地摘要。
 
-点击悬浮面板右上角 `...` 菜单 → **开启精确对话跳转权限（辅助功能）**，或前往：
+## 可选的本机事件
 
-**系统设置 → 隐私与安全性 → 辅助功能**，勾选启用 **SessionOrb**。
-
-> **本地签名提示：** `scripts/build_app.sh` 会自动检测你本机钥匙串中的 `Apple Development` 证书进行签名（若无则回退为 ad-hoc 签名）。使用稳定的签名身份可以让 macOS 在你每次本地重新编译后继续保留辅助功能授权，无需反复重新勾选。你也可以通过环境变量 `SESSION_ORB_SIGN_IDENTITY` 和 `SESSION_ORB_BUNDLE_ID` 自定义签名与 Bundle ID。
-
----
-
-## 可选：实时 Webhook 与 Antigravity Hooks
-
-SessionOrb 内置了一个极轻量的本地 HTTP 服务（仅监听 `127.0.0.1:47821` 回环地址），可接收来自 Hooks 或自定义脚本的实时生命周期事件。
-
-### 接口列表
-
-- `GET /health` → 健康检查，返回 `{"ok":true}`
-- `POST /v1/event` → 推送单条会话的实时状态覆盖
-- `GET /debug` → **默认关闭**（返回 `404`）；本地调试时可通过 `SESSION_ORB_DEBUG=1` 启动来查看内部解析状态
-
-### Webhook 请求示例
+HTTP 服务只监听 `127.0.0.1:47821`。`GET /health` 返回 `{"ok":true}`。`POST /v1/event` 接收带 `Content-Length` 的 JSON，单次请求含请求头最多 64 KiB。相同来源和 ID 的事件会合并到已有会话或子会话，15 分钟后过期。
 
 ```json
 {
   "source": "antigravity",
-  "sessionId": "0195f1a2-...",
-  "title": "Refactor auth middleware",
-  "workspace": "/path/to/repo",
+  "sessionId": "demo-42",
+  "title": "检查发布流程",
   "status": "waiting_approval",
-  "detail": "等待你的确认",
-  "timestamp": 1760000000
+  "detail": "等待确认"
 }
 ```
 
-支持的 `source`：`codex`、`antigravity`、`deepseek_harness`  
-支持的 `status`：`waiting_approval`、`running`、`done`、`error`、`idle`
+常用来源为 `codex`、`antigravity`、`deepseek_harness`。状态可用 `waiting_approval`、`running`、`unread`、`done`、`error`、`idle`。可选 `timestamp` 使用 Unix 秒，省略时采用接收时间。
 
-### Antigravity Hooks 配置
+[Antigravity Hook 脚本](hooks/antigravity_hook.sh) 使用 Bash 和 Python 3。需要时将[配置示例](hooks/hooks.antigravity.example.json)中的路径改为实际仓库路径，再合并到客户端的 Hook 设置中。应用本身不安装 Hook。
 
-仓库内置了非阻塞上报脚本 [`hooks/antigravity_hook.sh`](hooks/antigravity_hook.sh) 与示例配置 [`hooks/hooks.antigravity.example.json`](hooks/hooks.antigravity.example.json)。将其中的 `/path/to/session-orb` 替换为你的本地仓库路径后，合并到 Antigravity 的 hooks 配置即可启用实时状态推送。
+`GET /debug` 默认返回 404。仅在排查问题时使用 `SESSION_ORB_DEBUG=1` 启动应用，响应可能包含会话标题和 ID。开发与测试方法见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
----
+## 许可
 
-## 目录结构
-
-```text
-Sources/SessionOrb/
-├── SessionOrbApp.swift                  # 应用入口与菜单栏图标兜底
-├── Models/
-│   └── AgentSession.swift               # 核心会话、状态、来源与跳转目标模型
-├── Services/
-│   ├── SessionAdapter.swift             # 统一适配器协议
-│   ├── SessionStore.swift               # 轮询调度、24 小时近期过滤、隐去/恢复与 Webhook 合并
-│   ├── SessionJumpService.swift         # 深度链接与辅助功能跳转路由
-│   ├── CodexAdapter.swift               # Codex 统一目录（codex.db）、本地/远程 SQLite 与 Side Chat 适配器
-│   ├── CodexDesktopLogReader.swift      # 纯本地 Codex 桌面端日志回合生命周期状态机
-│   ├── AntigravityAdapter.swift         # Antigravity SQLite、pbtxt 子对话与实时侧边栏适配器
-│   ├── DeepSeekHarnessAdapter.swift     # DeepSeek Harness JSON 缓存适配器
-│   ├── SQLiteReader.swift               # 支持 WAL 安全快照回退的只读 SQLite3 封装
-│   ├── LocalEventServer.swift           # 基于 Network.framework 的本地回环 HTTP 服务
-│   └── Accessibility/
-│       ├── AXElementHelpers.swift       # 类型安全的 macOS 辅助功能属性辅助工具
-│       ├── AXSidebarScanner.swift       # 侧边栏会话抓取、相对时间解析与运行态推断
-│       └── AXSidebarNavigator.swift     # 跨 Space 窗口唤起、精准点击与搜索框回退跳转
-└── UI/
-    ├── FloatingWindowManager.swift      # 置顶 NSPanel 生命周期、悬停交互与顶部锚定缩放
-    ├── OrbView.swift                    # 36 pt 自适应磨砂悬浮球（圆形 NSVisualEffectView 遮罩）
-    ├── SessionPopoverView.swift         # 顶部栏、来源筛选条与会话列表容器
-    ├── SessionRowViews.swift            # 主会话行与嵌套 Side Chat 子行视图
-    ├── AppIconProvider.swift            # 原生 macOS 应用图标加载器
-    └── VisualEffectView.swift           # SwiftUI 的 NSVisualEffectView 桥接封装
-```
-
----
-
-## 开发与测试
-
-运行单元测试：
-
-```bash
-swift test
-```
-
-如果你想为其他 AI 客户端贡献新的 `SessionAdapter`，请参考 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
----
-
-## 开源协议
-
-基于 [MIT License](LICENSE) 开源。
+[MIT](LICENSE)
