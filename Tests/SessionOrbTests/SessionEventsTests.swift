@@ -78,4 +78,17 @@ final class SessionEventsTests: XCTestCase {
         XCTAssertEqual(row("test").relativeTime(at: now.addingTimeInterval(59)), "刚刚")
         XCTAssertEqual(row("test").relativeTime(at: now.addingTimeInterval(60)), "1分钟前")
     }
+
+    func testReturningToAnOlderDoneRowDoesNotCreateABadgeAfterHookExpiry() {
+        let suite = "SessionOrbTests.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SessionStore(userDefaults: defaults)
+        var cached = row("one")
+        cached.updatedAt = now.addingTimeInterval(-30)
+        store.receiveLocalSessions([row("one", status: .running)])
+        store.receiveLocalSessions([cached])
+        XCTAssertEqual(store.unreadCount, 0)
+        XCTAssertEqual(store.sessions.first?.status, .done)
+    }
 }

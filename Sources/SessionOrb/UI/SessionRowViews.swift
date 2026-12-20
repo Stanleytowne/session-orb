@@ -46,7 +46,7 @@ struct SessionRowView: View {
     private var visibleDetail: String? {
         // Codex can attach reasoning summary fragments to progress notifications.
         if session.source == .codex && status == .running { return nil }
-        return ActivityParser.excerpt(session.detail)
+        return session.detail
     }
     private var metadata: String {
         var parts: [String] = []

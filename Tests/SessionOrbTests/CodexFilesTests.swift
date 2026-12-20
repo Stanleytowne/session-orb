@@ -4,6 +4,44 @@ import XCTest
 @testable import SessionOrb
 
 final class CodexFilesTests: XCTestCase {
+    func testNewestRolloutSignalTakesPriorityOverStaleDesktopState() throws {
+        let files = TestFiles()
+        let now = Date()
+        let timestamp = Int(now.timeIntervalSince1970)
+        let format = ISO8601DateFormatter()
+        let old = format.string(from: now.addingTimeInterval(-70))
+        let recent = format.string(from: now.addingTimeInterval(-12))
+        let latest = format.string(from: now.addingTimeInterval(-1))
+        let path = try files.url("session.jsonl").path
+        try files.database("state_5.sqlite", sql: """
+            CREATE TABLE threads(id TEXT, name TEXT, title TEXT, preview TEXT, cwd TEXT, rollout_path TEXT, updated_at INTEGER,
+                updated_at_ms INTEGER, attached_thread_parent_id TEXT, archived INTEGER, source TEXT);
+            INSERT INTO threads VALUES ('\(files.thread)','Demo','','','/mock','\(path)',\(timestamp-70),NULL,NULL,0,'vscode');
+            """)
+        try files.database("sqlite/codex.db", sql: """
+            CREATE TABLE active_chat_turns(thread_id TEXT, launch_id TEXT, observed_at_ms INTEGER);
+            INSERT INTO active_chat_turns VALUES ('\(files.thread)','\(files.launch)',\(timestamp-70)*1000);
+            """)
+        let log = files.logPath(now: now)
+        try files.write("\(old) info [host-app-server-manager] Reasoning summary turn-start config resolved conversationId=\(files.thread)\n", to: log)
+        let adapter = files.codex
+        func row(_ payload: String) throws -> AgentSession {
+            try files.write(#"{"timestamp":"\#(recent)","type":"event_msg","payload":\#(payload)}"#, to: "session.jsonl")
+            return try XCTUnwrap(adapter.fetchSessions().first)
+        }
+        XCTAssertEqual(try row(#"{"type":"task_complete"}"#).status, .done)
+        XCTAssertEqual(try row(#"{"type":"request_user_input"}"#).status, .waitingApproval)
+        XCTAssertEqual(try row(#"{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer"}}"#).status, .done)
+        let aborted = try row(#"{"type":"turn_aborted"}"#)
+        XCTAssertEqual(aborted.status,.done)
+        XCTAssertFalse(aborted.canInferUnread)
+        try files.write("\(latest) info [desktop-notifications] received turn-complete conversationId=\(files.thread)\n", to: log)
+        XCTAssertEqual(try row(#"{"type":"request_user_input"}"#).status, .done)
+        try files.write("\(old) info [desktop-notifications] received turn-complete conversationId=\(files.thread)\n", to: log)
+        XCTAssertEqual(try row(#"{"type":"task_started"}"#).status, .running)
+        XCTAssertEqual(try row(#"{"type":"agent_message","phase":"commentary"}"#).status, .running)
+    }
+
     func testLogAppendSplitUnicodeTruncateAndRotate() throws {
         let files = TestFiles()
         let reader = files.logs

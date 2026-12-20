@@ -60,7 +60,7 @@ struct SessionEvents {
                   event.date >= row.updatedAt.addingTimeInterval(-1) else { return updated }
             updated.status = event.status
             updated.updatedAt = max(row.updatedAt, event.date)
-            updated.detail = event.payload.detail
+            updated.detail = event.payload.detail == nil ? nil : event.steps.last?.text
             updated.recentActivity = event.steps
             if let title = event.payload.title, row.title == "\(row.source.displayName) 会话" {
                 updated.title = AgentSession.cleanTitle(title, fallback: row.title)
@@ -89,7 +89,8 @@ struct SessionEvents {
             var session = AgentSession(
                 id: key, rawId: payload.sessionId, source: source, title: title,
                 subtitle: workspace, workspace: payload.workspace, status: event.status,
-                detail: payload.detail, isRemote: remote || payload.sessionId.hasPrefix("rc~"),
+                detail: payload.detail == nil ? nil : event.steps.last?.text,
+                isRemote: remote || payload.sessionId.hasPrefix("rc~"),
                 remoteHostLabel: remote ? payload.hostId : nil, updatedAt: event.date, jumpTarget: target
             )
             session.recentActivity = event.steps

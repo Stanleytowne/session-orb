@@ -4,6 +4,7 @@ public final class CodexAdapter: SessionAdapter {
     public let source: SessionSource = .codex
     private let codexRoot: String
     private let logReader: CodexDesktopLogReader
+    private let rolloutCache = LocalFileCache<CodexLiveThreadState>()
 
     public init(
         codexRoot: String = NSHomeDirectory() + "/.codex",
@@ -22,7 +23,7 @@ public final class CodexAdapter: SessionAdapter {
         let local = SQLiteReader(path: codexRoot + "/state_5.sqlite")
         let active = activeTurns(in: catalog, logs: logs, now: now)
         let receipts = readReceipts(in: local)
-        let unread = globalMeta.unreadThreadIds.union(receipts.unread)
+        let unread = globalMeta.unreadThreadIds.subtracting(receipts.read).union(receipts.unread)
         var sessionsById: [String: AgentSession] = [:]
 
         // A thread can be mirrored by SSH and remote control. SQL returns the newest
@@ -33,7 +34,8 @@ public final class CodexAdapter: SessionAdapter {
         }
 
         var nestedIDs = Set<String>()
-        for var row in fetchLocalSessions(reader: local, limit: limit, now: now) {
+        var localEvents: [String: Date] = [:]
+        for var row in fetchLocalSessions(reader: local, limit: limit, now: now, events: &localEvents) {
             nestedIDs.formUnion(row.sideChats.map(\.rawId))
             if let known = sessionsById[row.rawId] {
                 if !known.title.isEmpty && known.title != known.subtitle { row.title = known.title }
@@ -61,21 +63,28 @@ public final class CodexAdapter: SessionAdapter {
             var row = item
             let id = item.rawId
             row.recentActivity = logs.activity[id] ?? []
+            // A delayed Desktop notification can describe the previous turn. Compare
+            // actual event times, not database maintenance or title-edit timestamps.
+            let localTime = localEvents[id] ?? .distantPast
             let live = logs.states[id]
-            if let live {
+            if let live, live.lastEventAt > localTime {
                 row = applyLiveLogState(live, to: row, userActivityDate: globalMeta.userActivityDates[id], now: now)
             }
             // A current-launch turn can remain active throughout a long silent tool call.
             // Keep explicit questions, interrupts and completions newer than the start.
-            let newestEvent = live.flatMap { $0.expired ? nil : $0.lastEventAt }
-            if let start = active[id], row.status != .waitingApproval, row.status != .error,
-               start > (newestEvent ?? .distantPast) {
+            let desktopTime = live.flatMap { $0.expired ? nil : $0.lastEventAt } ?? .distantPast
+            if let start = active[id], start > max(localTime, desktopTime) {
                 row.status = .running
                 row.updatedAt = max(row.updatedAt, start)
                 row.detail = row.isRemote ? "远程运行中" : "运行中"
                 row.canInferUnread = true
+                row.recentActivity = [.status(.running, at: start)]
             }
-            if receipts.read.contains(id) || row.detail == "已中止" { row.canInferUnread = false }
+            if row.detail == "已中止" {
+                row.canInferUnread = false
+                return row
+            }
+            if receipts.read.contains(id) { row.canInferUnread = false }
             return applyNativeUnreadIfEligible(row, unreadIds: unread, now: now)
         }
 
@@ -264,7 +273,9 @@ public final class CodexAdapter: SessionAdapter {
 
     // MARK: - Source 2: ~/.codex/state_5.sqlite (Local Threads & Side Chats)
 
-    private func fetchLocalSessions(reader: SQLiteReader?, limit: Int, now: Date) -> [AgentSession] {
+    private func fetchLocalSessions(
+        reader: SQLiteReader?, limit: Int, now: Date, events: inout [String: Date]
+    ) -> [AgentSession] {
         guard let reader else { return [] }
         var columns = Set<String>()
         reader.query("PRAGMA table_info(threads);") { stmt in
@@ -298,6 +309,7 @@ public final class CodexAdapter: SessionAdapter {
         ORDER BY COALESCE(t.updated_at_ms, t.updated_at * 1000) DESC;
         """
 
+        var retainedPaths = Set<String>()
         var topLevelById: [String: AgentSession] = [:]
         var sideChatsByParentId: [String: (parentTitle: String, parentCwd: String, items: [AgentSession])] = [:]
 
@@ -317,7 +329,7 @@ public final class CodexAdapter: SessionAdapter {
             let epochSeconds: TimeInterval = updatedAtMs > 0
                 ? Double(updatedAtMs) / 1000.0
                 : Double(updatedAtSec)
-            let updatedAt = Date(timeIntervalSince1970: epochSeconds)
+            var updatedAt = Date(timeIntervalSince1970: epochSeconds)
 
             let rawTitle = !name.isEmpty ? name : (!title.isEmpty ? title : preview)
             let workspaceName = cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent
@@ -326,11 +338,14 @@ public final class CodexAdapter: SessionAdapter {
                 fallback: workspaceName.isEmpty ? "Codex 会话" : workspaceName
             )
 
-            let (status, detail) = inferLocalStatus(
-                rolloutPath: rolloutPath,
-                updatedAt: updatedAt,
-                now: now
-            )
+            let signal = inspectRolloutTail(path: rolloutPath, now: now)
+            if let signal {
+                retainedPaths.insert(rolloutPath)
+                events[id] = signal.lastEventAt
+                updatedAt = max(updatedAt, signal.lastEventAt)
+            }
+            let status = signal?.status ?? (now.timeIntervalSince(updatedAt) < 7200 ? .done : .idle)
+            let detail = signal?.detail
 
             if let parentId = attachedParentId, !parentId.isEmpty, parentId != id {
                 let pRaw = !parentName.isEmpty ? parentName : parentTitle
@@ -343,7 +358,7 @@ public final class CodexAdapter: SessionAdapter {
                     subtitle: nil,
                     workspace: cwd.isEmpty ? nil : cwd,
                     status: status,
-                    detail: status == .running ? "Side 运行中" : detail,
+                    detail: detail,
                     isRemote: false,
                     remoteHostLabel: nil,
                     updatedAt: updatedAt,
@@ -375,6 +390,7 @@ public final class CodexAdapter: SessionAdapter {
             }
         }
 
+        rolloutCache.retain(paths: retainedPaths)
         // Attach side chats under their parent sessions
         for (parentId, bucket) in sideChatsByParentId {
             let sortedChildren = bucket.items.sorted(by: AgentSession.sortOrder)
@@ -405,65 +421,54 @@ public final class CodexAdapter: SessionAdapter {
         return Array(topLevelById.values)
     }
 
-    private func inferLocalStatus(
-        rolloutPath: String,
-        updatedAt: Date,
-        now: Date
-    ) -> (SessionStatus, String?) {
-        let age = now.timeIntervalSince(updatedAt)
-
-        if !rolloutPath.isEmpty, rolloutPath.hasSuffix(".jsonl"),
-           let tailInfo = inspectRolloutTail(path: rolloutPath, now: now) {
-            return tailInfo
-        }
-
-        if age < 7200 {
-            return (.done, nil)
-        }
-        return (.idle, nil)
-    }
-
-    private func inspectRolloutTail(path: String, now: Date) -> (SessionStatus, String?)? {
-        guard let stamp = FileStamp(path) else { return nil }
-        let fileAge = now.timeIntervalSince(stamp.modified)
-        guard fileAge < 1800, let text = stamp.tail(of: path) else { return nil }
-
-        let lines = text.split(separator: "\n").suffix(20).reversed()
-        for line in lines {
-            guard let lineData = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
-                continue
-            }
-            let typeStr = (obj["type"] as? String ?? "").lowercased()
-            let payload = obj["payload"] as? [String: Any]
-            let payloadType = (payload?["type"] as? String ?? "").lowercased()
-
-            let name = (payload?["name"] as? String ?? "").lowercased()
-            if payloadType == "request_user_input" || (payloadType == "function_call" && name == "request_user_input") {
-                return (.waitingApproval, "等待你的回答")
-            }
-            if payloadType.hasSuffix("approval_request") || payloadType == "elicitation_request" {
-                return (.waitingApproval, "等待你的确认")
-            }
-            if payloadType == "task_complete" || payloadType == "turn_complete" || payloadType == "turn_aborted" {
-                return (.done, payloadType == "turn_aborted" ? "已中止" : nil)
-            }
-            if payloadType == "agent_message" && fileAge > 8 {
-                return (.done, nil)
-            }
-            if payloadType == "user_message" || payloadType == "task_started" || payloadType == "turn_started"
-                || typeStr == "response_item" || payloadType == "agent_reasoning"
-                || payloadType == "function_call" || payloadType == "exec_command_begin" {
-                if fileAge < 120 {
-                    if payloadType == "function_call" || payloadType == "exec_command_begin" {
-                        return (.running, "正在执行工具")
+    // Only cache the last typed status, never a prompt, a command or the JSONL text.
+    private func inspectRolloutTail(path: String, now: Date) -> CodexLiveThreadState? {
+        guard path.hasSuffix(".jsonl"), let stamp = FileStamp(path),
+              now.timeIntervalSince(stamp.modified) < 7200 else { return nil }
+        let event = rolloutCache.value(at: path, stamp: stamp) {
+            guard let data = stamp.tailData(of: path, maxBytes: 32_768) else { return nil }
+            for line in data.split(separator: 10).suffix(24).reversed() {
+                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      let payload = obj["payload"] as? [String: Any],
+                      let kind = payload["type"] as? String else { continue }
+                let at = (obj["timestamp"] as? String).flatMap(AntigravityAdapter.parseTimestamp) ?? stamp.modified
+                let name = payload["name"] as? String
+                let item = payload["item"] as? [String: Any]
+                let itemKind = item?["type"] as? String
+                let phase = (item?["phase"] ?? payload["phase"]) as? String
+                func signal(_ status: SessionStatus, _ detail: String? = nil) -> CodexLiveThreadState {
+                    CodexLiveThreadState(status: status, detail: detail, lastEventAt: at)
+                }
+                if kind == "request_user_input" || (kind == "function_call" && name == "request_user_input") {
+                    return signal(.waitingApproval, "等待你的回答")
+                }
+                if kind.hasSuffix("approval_request") || kind == "elicitation_request" {
+                    return signal(.waitingApproval, "等待你的确认")
+                }
+                switch kind {
+                case "task_complete", "turn_complete": return signal(.done)
+                case "turn_aborted", "task_aborted": return signal(.done, "已中止")
+                case "user_message", "task_started", "turn_started", "agent_reasoning", "reasoning":
+                    return signal(.running, "运行中")
+                case "function_call", "custom_tool_call", "exec_command_begin", "function_call_output", "custom_tool_call_output":
+                    return signal(.running, "正在执行工具")
+                case "item_completed" where itemKind != "AgentMessage":
+                    if ["CommandExecution", "McpToolCall", "UserMessage", "FileChange", "Reasoning"].contains(itemKind) {
+                        return signal(.running, "运行中")
                     }
-                    return (.running, "思考中")
+                case "agent_message", "item_completed", "message":
+                    if kind == "message", payload["role"] as? String != "assistant" { continue }
+                    if phase == "final_answer" || phase == "final" { return signal(.done) }
+                    if phase == "commentary" { return signal(.running, "运行中") }
+                default: break
                 }
             }
+            return nil
         }
-
-        return nil
+        guard let event else { return nil }
+        let age = now.timeIntervalSince(event.lastEventAt)
+        guard age >= -60, age < (event.status == .running ? 120 : 7200) else { return nil }
+        return event
     }
 
     // MARK: - Source 3: ~/.codex/.codex-global-state.sqlite (Host Names & Fallback)

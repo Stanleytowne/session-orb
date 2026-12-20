@@ -111,16 +111,18 @@ final class SessionOrbTests: XCTestCase {
         XCTAssertEqual(AgentSession.cleanTitle("   \n ", fallback: "Fallback"), "Fallback")
     }
 
-    func testLiveAntigravityAdapterReadsLocalDBIfPresent() {
+    func testLiveAntigravityAdapterReadsLocalDBIfPresent() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SESSION_ORB_LIVE_TESTS"] == "1")
         let dbPath = NSHomeDirectory() + "/.gemini/antigravity/conversation_summaries.db"
-        guard FileManager.default.fileExists(atPath: dbPath) else { return }
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: dbPath))
         let sessions = AntigravityAdapter().fetchSessions(limit: 5)
         XCTAssertFalse(sessions.isEmpty, "AntigravityAdapter should read sessions even when DB is in active WAL mode")
     }
 
-    func testLiveCodexAdapterReadsLocalDBIfPresent() {
+    func testLiveCodexAdapterReadsLocalDBIfPresent() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SESSION_ORB_LIVE_TESTS"] == "1")
         let dbPath = NSHomeDirectory() + "/.codex/state_5.sqlite"
-        guard FileManager.default.fileExists(atPath: dbPath) else { return }
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: dbPath))
         let sessions = CodexAdapter().fetchSessions(limit: 12)
         XCTAssertFalse(sessions.isEmpty, "CodexAdapter should query top-level and side-chat threads cleanly")
     }

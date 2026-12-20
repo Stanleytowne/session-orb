@@ -59,7 +59,7 @@ public final class SessionStore: ObservableObject {
     private var sidebar = AntigravitySidebar()
     private var localSessions: [AgentSession] = []
     private var events = SessionEvents()
-    private var previousStatuses: [String: SessionStatus] = [:]
+    private var previousStatuses: [String: (status: SessionStatus, updatedAt: Date)] = [:]
     private var trackedUnreadTimestamps: [String: TimeInterval] = [:]
     private var manuallyReadTimestamps: [String: TimeInterval] = [:]
     private var timer: Timer?
@@ -132,7 +132,7 @@ public final class SessionStore: ObservableObject {
         for item in items {
             trackedUnreadTimestamps[item.id] = nil
             manuallyReadTimestamps[item.id] = max(now.timeIntervalSince1970, item.updatedAt.timeIntervalSince1970)
-            previousStatuses[item.id] = .done
+            previousStatuses[item.id] = (.done, item.updatedAt)
         }
         persistReadState(now: now)
         let ids = Set(items.map(\.id))
@@ -197,7 +197,8 @@ public final class SessionStore: ObservableObject {
                 copy.status = now.timeIntervalSince(copy.updatedAt) < 7200 ? .done : .idle
             }
         } else if copy.canInferUnread && (copy.status == .done || copy.status == .idle) {
-            if prev?.isActive == true && copy.status == .done {
+            if let prev, prev.status.isActive, copy.status == .done,
+               copy.updatedAt >= prev.updatedAt.addingTimeInterval(-1) {
                 // Just transitioned from running/waiting to done -> mark unread!
                 let completionEpoch = max(now.timeIntervalSince1970, updatedEpoch)
                 if readEpoch < completionEpoch - 2 {
@@ -217,7 +218,7 @@ public final class SessionStore: ObservableObject {
             }
         }
 
-        previousStatuses[id] = copy.status
+        previousStatuses[id] = (copy.status, copy.updatedAt)
         return copy
     }
 
