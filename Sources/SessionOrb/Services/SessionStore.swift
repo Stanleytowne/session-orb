@@ -334,8 +334,11 @@ public final class SessionStore: ObservableObject {
         var merged = events.merge(localSessions)
         let native = merged + merged.flatMap(\.sideChats)
         merged += sidebar.sessions.filter { remote in
-            !native.contains { $0.source == .antigravity && $0.isRemote &&
-                AXSidebarNavigator.matchesTitle(candidate: remote.title, target: $0.title) }
+            !native.contains { item in
+                guard item.source == .antigravity && item.isRemote else { return false }
+                if remote.rawId.hasPrefix("rc~"), item.rawId.hasPrefix("rc~") { return remote.rawId == item.rawId }
+                return AXSidebarNavigator.matchesTitle(candidate: remote.title, target: item.title)
+            }
         }
         let sorted = applyUnreadTracking(to: merged).sorted(by: AgentSession.sortOrder)
         if sorted != allSessions { allSessions = sorted }
@@ -374,10 +377,15 @@ public final class SessionStore: ObservableObject {
                 guard let self else { return }
                 self.sidebarInFlight = false
                 guard self.timer != nil, self.canUseAccessibility else { return }
-                self.sidebar.update(result, excluding: self.localSessions + self.localSessions.flatMap(\.sideChats))
-                self.publishSessions()
+                self.receiveSidebar(result)
             }
         }
+    }
+
+    func receiveSidebar(_ result: AntigravitySidebar.Scan) {
+        let saved = hiddenSessionIds.union(trackedUnreadTimestamps.keys).union(manuallyReadTimestamps.keys)
+        sidebar.update(result, excluding: localSessions + localSessions.flatMap(\.sideChats), preserving: saved)
+        publishSessions()
     }
 
     private static func recentGroup(_ session: AgentSession, now: Date) -> AgentSession {

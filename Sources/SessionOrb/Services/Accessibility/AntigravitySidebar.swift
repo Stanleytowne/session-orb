@@ -19,7 +19,9 @@ struct AntigravitySidebar {
         return .rows(items)
     }
 
-    mutating func update(_ scan: Scan, excluding local: [AgentSession], now: Date = Date()) {
+    mutating func update(
+        _ scan: Scan, excluding local: [AgentSession], preserving savedIDs: Set<String> = [], now: Date = Date()
+    ) {
         guard case .rows(let rows) = scan else {
             sessions.removeAll()
             observedAt = .distantPast
@@ -34,19 +36,38 @@ struct AntigravitySidebar {
         observedAt = now
         var result: [AgentSession] = []
         var seen = Set<String>()
+        var hosts = [String: Set<String>]()
+        for row in rows where row.isVerifiedConversationRow {
+            if let connection = row.connection, let host = row.remoteHostLabel {
+                hosts[connection, default: []].insert(host)
+            }
+        }
+        var assignedIDs = Set<String>()
         for row in rows where row.isVerifiedConversationRow {
             // Missing from a limited SQLite query is not evidence of a remote session.
-            guard row.isRemoteHint || row.remoteHostLabel != nil else { continue }
+            guard row.remoteID != nil || row.isRemoteHint || row.remoteHostLabel != nil else { continue }
             guard !local.contains(where: {
-                $0.source == .antigravity && AXSidebarNavigator.matchesTitle(candidate: row.title, target: $0.title)
+                guard $0.source == .antigravity else { return false }
+                if let id = row.remoteID { return $0.rawId == id }
+                return AXSidebarNavigator.matchesTitle(candidate: row.title, target: $0.title)
             }) else { continue }
             let titleKey = AXSidebarNavigator.normalize(row.title)
-            let host = row.remoteHostLabel.map(AXSidebarNavigator.normalize) ?? ""
-            let rawID = "remote:" + (host.isEmpty ? "" : "\(host):") + titleKey
+            let labels = row.connection.flatMap { hosts[$0] }
+            let hostLabel = row.remoteHostLabel ?? (labels?.count == 1 ? labels?.first : nil)
+            let host = hostLabel.map(AXSidebarNavigator.normalize) ?? ""
+            let legacy = "remote:" + (host.isEmpty ? "" : "\(host):") + titleKey
+            let rawID = row.remoteID ?? legacy
             guard !titleKey.isEmpty, seen.insert(rawID).inserted else { continue }
             let status = row.statusHint ?? .idle
             let age = row.relativeTimeText.flatMap(AXSidebarNavigator.parseRelativeAge)
             let previous = sessions.first { $0.rawId == rawID }
+            // Old builds keyed hidden rows and read receipts by host/title.
+            // Reuse an existing preference key without rewriting the settings.
+            let oldID = SessionSource.antigravity.sessionID(legacy)
+            let stableID = SessionSource.antigravity.sessionID(rawID)
+            let preferredID = previous?.id ?? (savedIDs.contains(oldID) ? oldID : stableID)
+            let id = assignedIDs.contains(preferredID) ? stableID : preferredID
+            guard assignedIDs.insert(id).inserted else { continue }
             let timestamp: Date
             if status.isActive {
                 timestamp = previous?.status == status ? previous?.updatedAt ?? now : now
@@ -63,8 +84,8 @@ struct AntigravitySidebar {
                 timestamp = previous?.updatedAt ?? .distantPast
             }
             var session = AgentSession(
-                id: SessionSource.antigravity.sessionID(rawID), rawId: rawID, source: .antigravity,
-                title: row.title, status: status, isRemote: true, remoteHostLabel: row.remoteHostLabel,
+                id: id, rawId: rawID, source: .antigravity,
+                title: row.title, status: status, isRemote: true, remoteHostLabel: hostLabel,
                 updatedAt: timestamp,
                 jumpTarget: .antigravityConversation(id: rawID, title: row.title, workspacePath: nil)
             )
@@ -75,8 +96,9 @@ struct AntigravitySidebar {
             }
             session.recentActivity = Array(recent.suffix(SessionActivity.limit))
             result.append(session)
-            if result.count == 8 { break }
         }
+        // SessionStore applies the visible limit after prioritizing live
+        // sessions. Truncating here would let pinned history hide a project.
         sessions = result
     }
 }

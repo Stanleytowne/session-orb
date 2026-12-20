@@ -108,15 +108,17 @@ public final class SessionJumpService {
                         DispatchQueue.main.async { finish(opened ? .openedTarget : .sideNotFound) }
                         return
                     }
+                    let remoteID = session.source == .antigravity
+                        ? AXSidebarScanner.validatedRemoteID(session.rawId) : nil
                     var found = navigator.selectConversation(
-                        pid: pid, title: title, allowSearchFallback: false, stillCurrent: current
+                        pid: pid, title: title, allowSearchFallback: false, remoteID: remoteID, stillCurrent: current
                     )
                     if !found && current() {
                         Thread.sleep(forTimeInterval: 0.14)
                         if current() {
                             found = navigator.selectConversation(
                                 pid: pid, title: title, allowSearchFallback: bundle == "com.google.antigravity",
-                                stillCurrent: current
+                                remoteID: remoteID, stillCurrent: current
                             )
                         }
                     }

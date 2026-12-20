@@ -99,6 +99,7 @@ public final class AXSidebarNavigator {
         title: String,
         sidebarMaxWidth: CGFloat = 430,
         allowSearchFallback: Bool = true,
+        remoteID: String? = nil,
         within window: AXUIElement? = nil,
         stillCurrent: () -> Bool = { true }
     ) -> Bool {
@@ -129,7 +130,7 @@ public final class AXSidebarNavigator {
                 in: window,
                 normalizedTarget: normalizedTarget,
                 sidebarRightEdge: sidebarRightEdge,
-                requireLink: scoped
+                requireLink: scoped, remoteID: remoteID
             )
             trace.append("win[\(wIdx)] visited=\(visited) matched=\(matched != nil)")
             if let matched {
@@ -140,7 +141,8 @@ public final class AXSidebarNavigator {
             }
         }
 
-        if allowSearchFallback,
+        // A title-only search could open a local namesake or another host.
+        if allowSearchFallback, remoteID == nil,
            let firstWindow = windows.first(where: { (AXElementHelpers.frame(of: $0)?.width ?? 0) > 300 }) {
             let searchOK = Self.openViaSearchButton(in: firstWindow, query: title, trace: &trace, stillCurrent: stillCurrent)
             trace.append("searchFallback=\(searchOK)")
@@ -236,7 +238,8 @@ public final class AXSidebarNavigator {
         in root: AXUIElement,
         normalizedTarget: String,
         sidebarRightEdge: CGFloat,
-        requireLink: Bool
+        requireLink: Bool,
+        remoteID: String?
     ) -> (AXUIElement?, Int) {
         var queue: [AXUIElement] = [root]
         var index = 0
@@ -249,6 +252,17 @@ public final class AXSidebarNavigator {
             index += 1
 
             if let rect = AXElementHelpers.frame(of: el), rect.width > 0, rect.minX > sidebarRightEdge {
+                continue
+            }
+
+            if let remoteID {
+                if AXElementHelpers.role(of: el) == "AXLink",
+                   let rect = AXElementHelpers.frame(of: el),
+                   rect.width > 0, rect.height >= 18, rect.midX <= sidebarRightEdge,
+                   AXElementHelpers.remoteID(of: el) == remoteID {
+                    return (el, index)
+                }
+                if let kids = AXElementHelpers.children(of: el) { queue.append(contentsOf: kids) }
                 continue
             }
 

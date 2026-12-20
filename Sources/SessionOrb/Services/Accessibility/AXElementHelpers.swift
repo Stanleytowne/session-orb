@@ -77,26 +77,52 @@ enum AXElementHelpers {
             .compactMap { string($0, of: element) }.filter { !$0.isEmpty }
     }
 
+    /// Electron can expose the link as AXURL or as a string AXValue.
+    static func remoteID(of link: AXUIElement) -> String? {
+        var values: CFArray?
+        let keys = [kAXURLAttribute, kAXValueAttribute] as CFArray
+        guard AXUIElementCopyMultipleAttributeValues(link, keys, [], &values) == .success,
+              let fields = values as? [Any], fields.count == 2 else { return nil }
+        return AXSidebarScanner.remoteConversationID(fields[0]) ?? AXSidebarScanner.remoteConversationID(fields[1])
+    }
+
     struct RowAttributes {
         var labels = [String]()
         var staticText = [String]()
         var hasRowActions = false
         var complete = true
+        var remoteID: String?
+        var linkTitle: String?
+        var linkCount = 0
     }
 
     /// One bounded traversal, with the role, text, classes and children batched per element.
     static func rowAttributes(_ row: AXUIElement, deadline: Date) -> RowAttributes {
         var result = RowAttributes()
         let keys = [kAXRoleAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute,
-                    "AXDOMClassList", kAXChildrenAttribute] as CFArray
+                    "AXDOMClassList", kAXChildrenAttribute, kAXURLAttribute] as CFArray
         var visited = 0
         func visit(_ node: AXUIElement, depth: Int) {
             guard visited < 80, Date() < deadline else { result.complete = false; return }
             visited += 1
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(node, keys, [], &values) == .success,
-                  let fields = values as? [Any], fields.count == 6 else { return }
-            if depth <= 4 { result.labels += fields[1...3].compactMap { $0 as? String }.filter { !$0.isEmpty } }
+                  let fields = values as? [Any], fields.count == 7 else {
+                result.complete = false
+                return
+            }
+            if fields[0] as? String == "AXLink" {
+                result.linkCount += 1
+                result.remoteID = AXSidebarScanner.remoteConversationID(fields[6])
+                    ?? AXSidebarScanner.remoteConversationID(fields[2])
+                let labels = [fields[1], fields[3]].compactMap { $0 as? String }.filter { !$0.isEmpty }
+                result.linkTitle = labels.first
+                // AXValue can contain the full address. Never treat a query
+                // string as a status hint, host name or conversation title.
+                if depth <= 4 { result.labels += labels }
+            } else if depth <= 4 {
+                result.labels += fields[1...3].compactMap { $0 as? String }.filter { !$0.isEmpty }
+            }
             if fields[0] as? String == kAXStaticTextRole as String,
                let label = (fields[2] as? String) ?? (fields[1] as? String) {
                 let text = label.trimmingCharacters(in: .whitespacesAndNewlines)

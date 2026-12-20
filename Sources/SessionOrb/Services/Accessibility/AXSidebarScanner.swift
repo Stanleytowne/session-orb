@@ -7,15 +7,24 @@ public struct SidebarConversationItem: Equatable {
     public let statusHint: SessionStatus?
     public let isRemoteHint: Bool
     public let remoteHostLabel: String?
+    public let remoteID: String?
     public let relativeTimeText: String?
     public let isVerifiedConversationRow: Bool
     public let yPosition: CGFloat
+
+    // One connection can have both pinned and project rows. Only pinned
+    // labels normally include the host name.
+    var connection: String? {
+        guard let id = remoteID, let end = id.lastIndex(of: "~") else { return nil }
+        return String(id[..<end])
+    }
 
     public init(
         title: String,
         statusHint: SessionStatus?,
         isRemoteHint: Bool,
         remoteHostLabel: String? = nil,
+        remoteID: String? = nil,
         relativeTimeText: String? = nil,
         isVerifiedConversationRow: Bool = false,
         yPosition: CGFloat
@@ -24,6 +33,7 @@ public struct SidebarConversationItem: Equatable {
         self.statusHint = statusHint
         self.isRemoteHint = isRemoteHint
         self.remoteHostLabel = remoteHostLabel
+        self.remoteID = remoteID
         self.relativeTimeText = relativeTimeText
         self.isVerifiedConversationRow = isVerifiedConversationRow
         self.yPosition = yPosition
@@ -49,13 +59,38 @@ enum AXSidebarScanner {
         "运行中", "等待确认", "等待允许", "待确认", "思考中", "已完成", "远程"
     ]
 
+    /// Project rows put the host in their section heading, not beside the
+    /// title. A conversation link still carries the remote connection and ID.
+    /// This is a local AX attribute. Never follow it or retain its query.
+    static func remoteConversationID(_ value: Any) -> String? {
+        let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
+        guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = parts.scheme, ["http", "https"].contains(scheme.lowercased()),
+              let host = parts.host, ["localhost", "127.0.0.1", "[::1]"].contains(host.lowercased()),
+              parts.user == nil, parts.password == nil, parts.path.hasPrefix("/c/") else { return nil }
+        return validatedRemoteID(String(parts.path.dropFirst(3)))
+    }
+
+    static func validatedRemoteID(_ id: String) -> String? {
+        let fields = id.split(separator: "~", omittingEmptySubsequences: false)
+        guard fields.count == 3, fields[0] == "rc",
+              UUID(uuidString: String(fields[2])) != nil else { return nil }
+        let server = fields[1].components(separatedBy: "-v")
+        guard UUID(uuidString: server[0]) != nil else { return nil }
+        if server.count > 1 {
+            guard server.count == 2, server[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let version = UInt(server[1]), version > 0 else { return nil }
+        }
+        return id
+    }
+
     static func readSidebarConversations(
         pid: pid_t,
         excludedLabels: Set<String> = [],
         sidebarMaxWidth: CGFloat = 380,
         limit: Int = 20
     ) -> [SidebarConversationItem] {
-        guard AXIsProcessTrusted() else { return [] }
+        guard limit > 0, AXIsProcessTrusted() else { return [] }
 
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.12)
@@ -81,9 +116,7 @@ enum AXSidebarScanner {
         let deadline = Date().addingTimeInterval(0.30)
 
         var discovered: [SidebarConversationItem] = []
-        var seenNormalizedTitles: Set<String> = []
-
-        while index < queue.count && index < maxNodes && Date() < deadline && discovered.count < limit {
+        while index < queue.count && index < maxNodes && Date() < deadline {
             let el = queue[index]
             index += 1
 
@@ -97,32 +130,61 @@ enum AXSidebarScanner {
                rect.height >= 20, rect.height <= 68,
                rect.midX <= sidebarRightEdge,
                rect.midY >= minY, rect.midY <= maxY,
-               isLikelyRowRole(el) {
-                let container = (AXElementHelpers.children(of: el)?.isEmpty ?? true)
-                    ? AXElementHelpers.parent(of: el) ?? el : el
+               let role = AXElementHelpers.role(of: el), isLikelyRowRole(role, element: el) {
+                // The AXLink and its row actions are siblings in project groups.
+                let inspectParent = role == "AXLink"
+                    || (AXElementHelpers.children(of: el)?.isEmpty ?? true)
+                let container = inspectParent ? AXElementHelpers.parent(of: el) ?? el : el
                 let attributes = AXElementHelpers.rowAttributes(container, deadline: deadline)
                 if let item = verifiedRow(attributes, yPosition: rect.minY, excluded: excludedNormalized) {
-                    let key = AXSidebarNavigator.normalize(item.title) + "|" + (item.remoteHostLabel ?? "")
-                    if seenNormalizedTitles.insert(key).inserted { discovered.append(item) }
+                    discovered.append(item)
                     continue
                 }
             }
             if let kids = AXElementHelpers.children(of: el) { queue.append(contentsOf: kids) }
         }
-        return discovered.sorted { $0.yPosition < $1.yPosition }
+        return selectedRows(discovered, limit: limit)
+    }
+
+    /// A project's live row can follow many pinned rows. Give active tasks
+    /// first pick of the scan budget, then restore visual order.
+    static func selectedRows(_ rows: [SidebarConversationItem], limit: Int) -> [SidebarConversationItem] {
+        guard limit > 0 else { return [] }
+        let ranked = rows.sorted { lhs, rhs in
+            let left = lhs.statusHint?.isActive == true, right = rhs.statusHint?.isActive == true
+            if left != right { return left }
+            return lhs.yPosition < rhs.yPosition
+        }
+        var seen = Set<String>()
+        var result = [SidebarConversationItem]()
+        for row in ranked {
+            guard result.count < limit || row.statusHint?.isActive == true else { break }
+            let key = row.remoteID ?? (AXSidebarNavigator.normalize(row.title) + "|" + (row.remoteHostLabel ?? ""))
+            if seen.insert(key).inserted { result.append(row) }
+        }
+        return result.sorted { $0.yPosition < $1.yPosition }
     }
 
     static func verifiedRow(
         _ attributes: AXElementHelpers.RowAttributes, yPosition: CGFloat, excluded: Set<String>
     ) -> SidebarConversationItem? {
-        guard attributes.complete, attributes.hasRowActions, !attributes.labels.contains(where: {
-            $0.localizedCaseInsensitiveContains("project options") || $0.localizedCaseInsensitiveContains("new conversation in project")
-        }) else { return nil }
+        guard attributes.complete, attributes.linkCount <= 1, attributes.hasRowActions,
+              !attributes.labels.contains(where: {
+                  $0.localizedCaseInsensitiveContains("project options")
+                      || $0.localizedCaseInsensitiveContains("new conversation in project")
+              }) else { return nil }
+        // Short project titles (e.g. two Chinese characters) are valid when
+        // the row has a verified conversation address and a named link.
+        let linkedTitle = attributes.linkTitle.flatMap { title in
+            attributes.remoteID != nil && attributes.staticText.contains(title) ? title : nil
+        }
         guard let base = extractConversationItem(
-            from: attributes.staticText + attributes.labels, yPosition: yPosition, excludedNormalized: excluded
+            from: attributes.staticText + attributes.labels, yPosition: yPosition, excludedNormalized: excluded,
+            linkedTitle: linkedTitle
         ) else { return nil }
-        let time = attributes.staticText.first { parseRelativeAge($0) != nil }
-        let host = attributes.staticText.first { text in
+        let metadata = attributes.staticText.filter { $0 != linkedTitle }
+        let time = metadata.first { parseRelativeAge($0) != nil }
+        let host = metadata.first { text in
             let key = AXSidebarNavigator.normalize(text)
             return !AXSidebarNavigator.matchesTitle(candidate: text, target: base.title)
                 && parseRelativeAge(text) == nil && !ignoredChromeLabels.contains(key)
@@ -131,24 +193,30 @@ enum AXSidebarScanner {
         // Only use the icon-without-time heuristic if the client gives no explicit status.
         let status = base.statusHint ?? time.flatMap(parseRelativeAge).map { $0 < 7200 ? .done : .idle } ?? .running
         return SidebarConversationItem(
-            title: base.title, statusHint: status, isRemoteHint: host != nil || base.isRemoteHint,
-            remoteHostLabel: host, relativeTimeText: time, isVerifiedConversationRow: true, yPosition: yPosition
+            title: base.title, statusHint: status,
+            isRemoteHint: attributes.remoteID != nil || host != nil || base.isRemoteHint,
+            remoteHostLabel: host, remoteID: attributes.remoteID, relativeTimeText: time,
+            isVerifiedConversationRow: true, yPosition: yPosition
         )
     }
 
     static func extractConversationItem(
         from rawStrings: [String],
         yPosition: CGFloat,
-        excludedNormalized: Set<String>
+        excludedNormalized: Set<String>,
+        linkedTitle: String? = nil
     ) -> SidebarConversationItem? {
         guard !rawStrings.isEmpty else { return nil }
 
-        for raw in rawStrings {
+        let candidates = linkedTitle.map { [$0] } ?? rawStrings
+        for raw in candidates {
             let trimmed = raw
                 .replacingOccurrences(of: "\r\n", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if isLikelyConversationTitle(trimmed, excludedNormalized: excludedNormalized) {
+            let verifiedTitle = linkedTitle != nil && !trimmed.isEmpty
+                && !excludedNormalized.contains(AXSidebarNavigator.normalize(trimmed))
+            if verifiedTitle || isLikelyConversationTitle(trimmed, excludedNormalized: excludedNormalized) {
                 // Status words inside a conversation title are not status indicators.
                 let hints = rawStrings.filter { $0 != raw }.map(AXSidebarNavigator.normalize)
                 var statusHint: SessionStatus?
@@ -216,8 +284,7 @@ enum AXSidebarScanner {
         return norm.range(of: pattern, options: .regularExpression) != nil
     }
 
-    private static func isLikelyRowRole(_ el: AXUIElement) -> Bool {
-        let role = AXElementHelpers.role(of: el) ?? ""
+    private static func isLikelyRowRole(_ role: String, element el: AXUIElement) -> Bool {
         if role == (kAXButtonRole as String) || role == "AXLink" || role == (kAXRowRole as String) || role == (kAXCellRole as String) {
             return true
         }
