@@ -81,6 +81,9 @@ enum FloatingGeometry {
         let left = min(orb.maxX, popover.maxX) - 2
         let right = max(orb.minX, popover.minX) + 2
         guard right > left else { return false }
-        return CGRect(x: left, y: orb.minY - 5, width: right - left, height: orb.height + 10).contains(point)
+        // A short filtered list keeps its top edge anchored and can end above the orb.
+        let bottom = min(orb.minY, popover.maxY)
+        let top = max(orb.maxY, popover.minY)
+        return CGRect(x: left, y: bottom - 5, width: right - left, height: top - bottom + 10).contains(point)
     }
 }

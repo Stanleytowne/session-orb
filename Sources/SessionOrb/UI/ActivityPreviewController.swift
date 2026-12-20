@@ -134,7 +134,7 @@ final class ActivityPreviewController {
         let right = screen.maxX - group.maxX - 18
         let preferLeft = parent.midX < orb.midX
         let openLeft = preferLeft ? (left >= 320 || left >= right) : (right < 320 && left > right)
-        let width = max(236, min(344, openLeft ? left : right))
+        let width = max(164, min(344, floor(openLeft ? left : right)))
         let target = openLeft ? group.minX - width - 10 : group.maxX + 10
         return (min(max(screen.minX + 8, target), screen.maxX - width - 8), width)
     }

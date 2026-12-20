@@ -122,7 +122,7 @@ struct SessionRowView: View {
         }
         .background {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(hovered ? PanelStyle.hover(mode) : Color.clear)
+                .fill(hovered ? SessionStatus.running.ink(mode).opacity(mode == .dark ? 0.11 : 0.075) : Color.clear)
         }
         .contentShape(Rectangle())
         .onHover { inside in

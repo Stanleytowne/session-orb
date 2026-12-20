@@ -15,11 +15,29 @@ final class PanelTests: XCTestCase {
                 let middleX = pop.midX < orb.midX ? orb.minX - 4 : orb.maxX + 4
                 XCTAssertTrue(FloatingGeometry.contains(CGPoint(x: middleX, y: orb.midY), orb: orb, popover: pop))
                 XCTAssertFalse(FloatingGeometry.contains(CGPoint(x: middleX, y: orb.minY - 20), orb: orb, popover: pop))
+                let bridge = CGPoint(x: middleX, y: (orb.maxY + resized.minY) / 2)
+                XCTAssertTrue(FloatingGeometry.contains(bridge, orb: orb, popover: resized))
                 let placement = ActivityPreviewController.placement(parent: pop, orb: orb, screen: screen)
                 let preview = CGRect(x: placement.x, y: orb.minY, width: placement.width, height: 220)
                 XCTAssertTrue(screen.contains(preview))
                 XCTAssertFalse(pop.intersects(preview))
                 XCTAssertFalse(orb.intersects(preview))
+            }
+        }
+    }
+
+    func testPreviewStaysAlongsideListOnNarrowScreens() {
+        for width: CGFloat in [800, 900, 1024, 1280, 1440, 2560] {
+            let screen = CGRect(x: -width, y: 40, width: width, height: 690)
+            for offset in stride(from: CGFloat(20), through: width - 56, by: 11) {
+                let orb = CGRect(x: screen.minX + offset, y: 200, width: 36, height: 36)
+                let pop = FloatingGeometry.popoverFrame(near: orb, height: 492, in: screen)
+                let result = ActivityPreviewController.placement(parent: pop, orb: orb, screen: screen)
+                let frame = CGRect(x: result.x, y: 100, width: result.width, height: 200)
+                XCTAssertTrue(screen.contains(frame))
+                XCTAssertFalse(frame.intersects(pop))
+                XCTAssertFalse(frame.intersects(orb))
+                XCTAssertGreaterThanOrEqual(result.width, 164)
             }
         }
     }

@@ -107,7 +107,7 @@ struct ActivityPreviewView: View {
                 .lineLimit(latest ? 3 : 2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-            if let date = step.time {
+            if let date = step.time, width >= 260 {
                 Text(Self.timeString(date))
                     .font(.system(size: 10.5, design: .rounded))
                     .monospacedDigit()
