@@ -21,21 +21,11 @@ public enum SessionFilter: String, CaseIterable, Identifiable {
     }
 }
 
-private struct WebhookOverride {
-    let source: SessionSource
-    let rawId: String
-    var title: String?
-    var workspace: String?
-    var status: SessionStatus
-    var detail: String?
-    var hostId: String?
-    var updatedAt: Date
-}
-
 public final class SessionStore: ObservableObject {
     public static let defaultMaxSessions = 8
     public static let defaultRecentWindow: TimeInterval = 24 * 3600
     public static let fallbackRecentWindow: TimeInterval = 72 * 3600
+    private static let accessibilityStorageKey = "SessionOrb.useAccessibility"
     private static let hiddenIdsStorageKey = "SessionOrb.hiddenSessionIds"
     private static let unreadStorageKey = "SessionOrb.unreadSessionTimestamps"
     private static let readStorageKey = "SessionOrb.manuallyReadTimestamps"
@@ -43,16 +33,24 @@ public final class SessionStore: ObservableObject {
     @Published public private(set) var allSessions: [AgentSession] = []
     @Published public private(set) var sessions: [AgentSession] = []
     @Published public var selectedFilter: SessionFilter = .all
-    @Published public private(set) var lastRefreshedAt: Date = Date()
+    @Published public private(set) var hasLoaded = false
+    @Published public private(set) var accessibilityTrusted = false
+    @Published public private(set) var useAccessibility: Bool
+    public var canUseAccessibility: Bool { useAccessibility && accessibilityTrusted }
     @Published public private(set) var hiddenSessionIds: Set<String> = []
     @Published public var showHiddenSessions: Bool = false
 
     private let adapters: [(adapter: any SessionAdapter, limit: Int)]
     private let userDefaults: UserDefaults
     private let pollQueue = DispatchQueue(label: "com.sessionorb.poll", qos: .utility)
-    private let overrideLock = NSLock()
-    private let readStateLock = NSLock()
-    private var webhookOverrides: [String: WebhookOverride] = [:]
+    private let sidebarQueue = DispatchQueue(label: "com.sessionorb.sidebar", qos: .utility)
+    private var pollInFlight = false
+    private var refreshPending = false
+    private var sidebarInFlight = false
+    private var nextSidebarScan = Date.distantPast
+    private var sidebar = AntigravitySidebar()
+    private var localSessions: [AgentSession] = []
+    private var events = SessionEvents()
     private var previousStatuses: [String: SessionStatus] = [:]
     private var trackedUnreadTimestamps: [String: TimeInterval] = [:]
     private var manuallyReadTimestamps: [String: TimeInterval] = [:]
@@ -71,6 +69,7 @@ public final class SessionStore: ObservableObject {
             (dshAdapter, 10)
         ]
         self.userDefaults = userDefaults
+        self.useAccessibility = userDefaults.object(forKey: Self.accessibilityStorageKey) as? Bool ?? true
         let saved = userDefaults.stringArray(forKey: Self.hiddenIdsStorageKey) ?? []
         self.hiddenSessionIds = Set(saved)
         self.trackedUnreadTimestamps = userDefaults.dictionary(forKey: Self.unreadStorageKey) as? [String: TimeInterval] ?? [:]
@@ -104,65 +103,36 @@ public final class SessionStore: ObservableObject {
     }
 
     public func markAsRead(_ session: AgentSession, now: Date = Date()) {
-        let readEpoch = max(now.timeIntervalSince1970, session.updatedAt.timeIntervalSince1970)
-        readStateLock.lock()
-        trackedUnreadTimestamps.removeValue(forKey: session.id)
-        manuallyReadTimestamps[session.id] = readEpoch
-        previousStatuses[session.id] = .done
-        persistReadStateLocked(now: now)
-        readStateLock.unlock()
-
-        allSessions = allSessions.map { item in
-            var copy = item
-            if copy.id == session.id && copy.status == .unread {
-                copy.status = now.timeIntervalSince(copy.updatedAt) < 7200 ? .done : .idle
-            }
-            if !copy.sideChats.isEmpty {
-                copy.sideChats = copy.sideChats.map { child in
-                    guard child.id == session.id && child.status == .unread else { return child }
-                    var c = child
-                    c.status = now.timeIntervalSince(c.updatedAt) < 7200 ? .done : .idle
-                    return c
-                }
-            }
-            return copy
-        }.sorted(by: AgentSession.sortOrder)
-        recomputeVisibleSessions()
+        guard session.status == .unread else { return }
+        acknowledge([session], now: now)
     }
 
     public func markAllAsRead(now: Date = Date()) {
-        let unreadItems = (allSessions + allSessions.flatMap(\.sideChats)).filter { $0.status == .unread }
-        guard !unreadItems.isEmpty else { return }
+        acknowledge(flattenedVisibleSessions.filter { $0.status == .unread }, now: now)
+    }
 
-        readStateLock.lock()
-        for item in unreadItems {
-            let readEpoch = max(now.timeIntervalSince1970, item.updatedAt.timeIntervalSince1970)
-            trackedUnreadTimestamps.removeValue(forKey: item.id)
-            manuallyReadTimestamps[item.id] = readEpoch
+    private func acknowledge(_ items: [AgentSession], now: Date) {
+        guard !items.isEmpty else { return }
+        for item in items {
+            trackedUnreadTimestamps[item.id] = nil
+            manuallyReadTimestamps[item.id] = max(now.timeIntervalSince1970, item.updatedAt.timeIntervalSince1970)
             previousStatuses[item.id] = .done
         }
-        persistReadStateLocked(now: now)
-        readStateLock.unlock()
-
-        allSessions = allSessions.map { item in
-            var copy = item
-            if copy.status == .unread {
-                copy.status = now.timeIntervalSince(copy.updatedAt) < 7200 ? .done : .idle
+        persistReadState(now: now)
+        let ids = Set(items.map(\.id))
+        func update(_ item: AgentSession) -> AgentSession {
+            var row = item
+            if ids.contains(row.id), row.status == .unread {
+                row.status = now.timeIntervalSince(row.updatedAt) < 7200 ? .done : .idle
             }
-            if !copy.sideChats.isEmpty {
-                copy.sideChats = copy.sideChats.map { child in
-                    guard child.status == .unread else { return child }
-                    var c = child
-                    c.status = now.timeIntervalSince(c.updatedAt) < 7200 ? .done : .idle
-                    return c
-                }
-            }
-            return copy
-        }.sorted(by: AgentSession.sortOrder)
+            row.sideChats = row.sideChats.map(update).sorted(by: AgentSession.sortOrder)
+            return row
+        }
+        allSessions = allSessions.map(update).sorted(by: AgentSession.sortOrder)
         recomputeVisibleSessions()
     }
 
-    private func persistReadStateLocked(now: Date) {
+    private func persistReadState(now: Date) {
         let cutoff = now.timeIntervalSince1970 - 48 * 3600
         trackedUnreadTimestamps = trackedUnreadTimestamps.filter { $0.value >= cutoff }
         manuallyReadTimestamps = manuallyReadTimestamps.filter { $0.value >= cutoff }
@@ -173,7 +143,6 @@ public final class SessionStore: ObservableObject {
     /// Applies cross-client "completed & unread" tracking (running/waiting -> done) and
     /// reconciles with native unread flags (e.g. Codex) and user read actions.
     public func applyUnreadTracking(to items: [AgentSession], now: Date = Date()) -> [AgentSession] {
-        readStateLock.lock()
         var dirty = false
         let updated = items.map { item -> AgentSession in
             var parent = resolveUnreadState(for: item, now: now, dirty: &dirty)
@@ -184,10 +153,9 @@ public final class SessionStore: ObservableObject {
             }
             return parent
         }
-        if dirty {
-            persistReadStateLocked(now: now)
-        }
-        readStateLock.unlock()
+        let currentIDs = Set(items.map(\.id) + items.flatMap { $0.sideChats.map(\.id) })
+        previousStatuses = previousStatuses.filter { currentIDs.contains($0.key) }
+        if dirty { persistReadState(now: now) }
         return updated
     }
 
@@ -202,17 +170,18 @@ public final class SessionStore: ObservableObject {
         let updatedEpoch = copy.updatedAt.timeIntervalSince1970
         let readEpoch = manuallyReadTimestamps[id] ?? 0
 
-        if copy.status.isActive {
+        if copy.status.isActive || copy.status == .error || !copy.canInferUnread || copy.status == .unread {
             if trackedUnreadTimestamps.removeValue(forKey: id) != nil {
                 dirty = true
             }
-        } else if copy.status == .unread {
+        }
+        if copy.status == .unread {
             if readEpoch >= updatedEpoch - 2 {
                 // User already clicked/marked this completion as read in SessionOrb
                 copy.status = now.timeIntervalSince(copy.updatedAt) < 7200 ? .done : .idle
             }
-        } else if copy.status == .done || copy.status == .idle {
-            if prev?.isActive == true {
+        } else if copy.canInferUnread && (copy.status == .done || copy.status == .idle) {
+            if prev?.isActive == true && copy.status == .done {
                 // Just transitioned from running/waiting to done -> mark unread!
                 let completionEpoch = max(now.timeIntervalSince1970, updatedEpoch)
                 if readEpoch < completionEpoch - 2 {
@@ -220,8 +189,6 @@ public final class SessionStore: ObservableObject {
                     copy.status = .unread
                     dirty = true
                 }
-            } else if prev == .unread && copy.source == .codex && trackedUnreadTimestamps[id] == nil {
-                // Native Codex unread was cleared inside Codex Desktop -> stay done
             } else if let trackedTs = trackedUnreadTimestamps[id] {
                 let isExpired = now.timeIntervalSince1970 - trackedTs > Self.defaultRecentWindow
                 let isRead = readEpoch >= trackedTs - 2
@@ -243,9 +210,6 @@ public final class SessionStore: ObservableObject {
     }
 
     private func applyHiddenFilter(to list: [AgentSession]) -> [AgentSession] {
-        if showHiddenSessions {
-            return list
-        }
         return list.compactMap { session in
             guard !hiddenSessionIds.contains(session.id) else { return nil }
             var copy = session
@@ -256,53 +220,110 @@ public final class SessionStore: ObservableObject {
 
     private func recomputeVisibleSessions() {
         let pool = applyHiddenFilter(to: allSessions)
-        sessions = Self.selectRelevantSessions(pool)
+        let visible = Self.selectRelevantSessions(pool)
+        if visible != sessions { sessions = visible }
     }
 
     public func start() {
+        guard timer == nil else { return }
         let debugEnabled = ProcessInfo.processInfo.environment["SESSION_ORB_DEBUG"] == "1"
         let server = LocalEventServer(
             onEvent: { [weak self] payload in
-                self?.handleWebhook(payload)
+                DispatchQueue.main.async { self?.handleWebhook(payload) }
             },
             onDebug: debugEnabled ? { [weak self] in
-                self?.buildDebugJSON() ?? "{}"
+                DispatchQueue.main.sync { self?.buildDebugJSON() ?? "{}" }
             } : nil
         )
         server.start()
-        self.eventServer = server
-
+        eventServer = server
+        let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in self?.refreshNow() }
+        timer.tolerance = 0.3
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
         refreshNow()
-
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-            self?.refreshNow()
-        }
-        RunLoop.main.add(timer!, forMode: .common)
     }
 
     public func stop() {
         timer?.invalidate()
         timer = nil
+        refreshPending = false
         eventServer?.stop()
         eventServer = nil
     }
 
+    /// Fetch off the main thread. Only the main thread merges state and acknowledges badges.
     public func refreshNow() {
+        guard !pollInFlight else { refreshPending = true; return }
+        pollInFlight = true
+        let sources = adapters
         pollQueue.async { [weak self] in
-            guard let self else { return }
-            let fetched = self.adapters.flatMap { entry in
-                entry.adapter.fetchSessions(limit: entry.limit)
-            }
-
-            let merged = self.mergeWithWebhooks(fetched)
-            let tracked = self.applyUnreadTracking(to: merged)
-            let sortedAll = tracked.sorted(by: AgentSession.sortOrder)
-
+            let fetched = sources.flatMap { $0.adapter.fetchSessions(limit: $0.limit) }
             DispatchQueue.main.async {
-                self.allSessions = sortedAll
-                self.recomputeVisibleSessions()
-                self.lastRefreshedAt = Date()
+                guard let self else { return }
+                self.pollInFlight = false
+                self.receiveLocalSessions(fetched)
+                self.refreshSidebarIfNeeded()
+                if self.refreshPending {
+                    self.refreshPending = false
+                    self.refreshNow()
+                }
+            }
+        }
+    }
+
+    func receiveLocalSessions(_ items: [AgentSession]) {
+        localSessions = items
+        publishSessions()
+        if !hasLoaded { hasLoaded = true }
+    }
+
+    private func publishSessions() {
+        var merged = events.merge(localSessions)
+        let native = merged + merged.flatMap(\.sideChats)
+        merged += sidebar.sessions.filter { remote in
+            !native.contains { $0.source == .antigravity && $0.isRemote &&
+                AXSidebarNavigator.matchesTitle(candidate: remote.title, target: $0.title) }
+        }
+        let sorted = applyUnreadTracking(to: merged).sorted(by: AgentSession.sortOrder)
+        if sorted != allSessions { allSessions = sorted }
+        recomputeVisibleSessions()
+    }
+
+    public func setAccessibilityEnabled(_ enabled: Bool) {
+        useAccessibility = enabled
+        userDefaults.set(enabled, forKey: Self.accessibilityStorageKey)
+        nextSidebarScan = .distantPast
+        if enabled {
+            refreshSidebarIfNeeded()
+        } else {
+            accessibilityTrusted = false
+            sidebar.update(.unavailable, excluding: [])
+            publishSessions()
+        }
+    }
+
+    private func refreshSidebarIfNeeded() {
+        guard timer != nil, useAccessibility, !sidebarInFlight, Date() >= nextSidebarScan else { return }
+        nextSidebarScan = Date().addingTimeInterval(AntigravitySidebar.interval)
+        let trusted = AXSidebarNavigator.hasAccessibilityPermission()
+        if accessibilityTrusted != trusted { accessibilityTrusted = trusted }
+        guard trusted else {
+            if !sidebar.sessions.isEmpty {
+                sidebar.update(.unavailable, excluding: [])
+                publishSessions()
+            }
+            return
+        }
+        sidebarInFlight = true
+        sidebarQueue.async { [weak self] in
+            let result = AntigravitySidebar.scan()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.sidebarInFlight = false
+                guard self.timer != nil, self.canUseAccessibility else { return }
+                self.sidebar.update(result, excluding: self.localSessions + self.localSessions.flatMap(\.sideChats))
+                self.publishSessions()
             }
         }
     }
@@ -337,113 +358,20 @@ public final class SessionStore: ObservableObject {
     }
 
     public func handleWebhook(_ payload: WebhookEventPayload) {
-        let source: SessionSource
-        switch payload.source.lowercased() {
-        case "codex": source = .codex
-        case "antigravity", "agy": source = .antigravity
-        case "dsh", "deepseek", "deepseek-harness", "deepseekharness": source = .deepseekHarness
-        default: source = .custom
-        }
-
-        let status = SessionStatus(rawValue: payload.status.lowercased()) ?? .running
-        let key = "\(source.rawValue):\(payload.sessionId)"
-        let timestamp = payload.timestamp.map { Date(timeIntervalSince1970: $0) } ?? Date()
-
-        overrideLock.lock()
-        webhookOverrides[key] = WebhookOverride(
-            source: source,
-            rawId: payload.sessionId,
-            title: payload.title,
-            workspace: payload.workspace,
-            status: status,
-            detail: payload.detail,
-            hostId: payload.hostId,
-            updatedAt: timestamp
-        )
-        overrideLock.unlock()
-
-        refreshNow()
-    }
-
-    private func mergeWithWebhooks(_ polled: [AgentSession]) -> [AgentSession] {
-        let now = Date()
-        overrideLock.lock()
-        webhookOverrides = webhookOverrides.filter { _, ov in
-            now.timeIntervalSince(ov.updatedAt) < 900
-        }
-        let snapshot = webhookOverrides
-        overrideLock.unlock()
-
-        var byId: [String: AgentSession] = [:]
-        for item in polled {
-            byId[item.id] = item
-        }
-
-        for (key, ov) in snapshot {
-            if var existing = byId[key] {
-                if ov.updatedAt >= existing.updatedAt.addingTimeInterval(-5) {
-                    existing.status = ov.status
-                    if let detail = ov.detail, !detail.isEmpty {
-                        existing.detail = detail
-                    }
-                    if let title = ov.title, !title.isEmpty, existing.title.hasPrefix("Antigravity") || existing.title.hasPrefix("Codex") {
-                        existing.title = AgentSession.cleanTitle(title, fallback: existing.title)
-                    }
-                    existing.updatedAt = max(existing.updatedAt, ov.updatedAt)
-                    byId[key] = existing
-                }
-            } else {
-                let workspaceName = ov.workspace.map { URL(fileURLWithPath: $0).lastPathComponent }
-                let title = AgentSession.cleanTitle(
-                    ov.title ?? "",
-                    fallback: workspaceName ?? "\(ov.source.displayName) 会话"
-                )
-                let target: JumpTarget
-                switch ov.source {
-                case .codex:
-                    target = .codexThread(id: ov.rawId, hostId: ov.hostId)
-                case .antigravity:
-                    target = .antigravityConversation(id: ov.rawId, title: title, workspacePath: ov.workspace)
-                case .deepseekHarness:
-                    target = .deepseekHarnessSession(id: ov.rawId, title: title, workspacePath: ov.workspace)
-                case .custom:
-                    target = .bundleIdentifier("com.apple.Terminal", windowHint: workspaceName)
-                }
-                byId[key] = AgentSession(
-                    id: key,
-                    rawId: ov.rawId,
-                    source: ov.source,
-                    title: title,
-                    subtitle: workspaceName,
-                    workspace: ov.workspace,
-                    status: ov.status,
-                    detail: ov.detail,
-                    isRemote: ov.hostId != nil && ov.hostId != "local",
-                    remoteHostLabel: ov.hostId,
-                    updatedAt: ov.updatedAt,
-                    jumpTarget: target
-                )
-            }
-        }
-
-        return Array(byId.values)
+        guard events.receive(payload) else { return }
+        // A burst of hook events does not require a new disk/AX scan for each event.
+        publishSessions()
     }
 
     public var filteredSessions: [AgentSession] {
-        let visiblePool = applyHiddenFilter(to: allSessions)
-
-        switch selectedFilter {
-        case .all:
-            return Self.selectRelevantSessions(visiblePool)
-        case .active:
-            return visiblePool.filter { $0.effectiveStatus.isActive || $0.effectiveStatus == .error }
-        case .codex:
-            return Self.selectRelevantSessions(visiblePool.filter { $0.source == .codex })
-        case .antigravity:
-            return Self.selectRelevantSessions(visiblePool.filter { $0.source == .antigravity })
-        case .dsh:
-            return Self.selectRelevantSessions(visiblePool.filter { $0.source == .deepseekHarness })
+        if selectedFilter == .all && !showHiddenSessions { return sessions }
+        var pool = showHiddenSessions ? allSessions : applyHiddenFilter(to: allSessions)
+        if let source = selectedFilter.source { pool = pool.filter { $0.source == source } }
+        if selectedFilter == .active {
+            return pool.filter { $0.effectiveStatus.isActive }.sorted(by: AgentSession.sortOrder)
         }
+        if showHiddenSessions { return pool.sorted(by: AgentSession.sortOrder) }
+        return Self.selectRelevantSessions(pool)
     }
 
     private var flattenedVisibleSessions: [AgentSession] {
@@ -451,21 +379,6 @@ public final class SessionStore: ObservableObject {
     }
 
     private func buildDebugJSON() -> String {
-        let trusted = AXSidebarNavigator.hasAccessibilityPermission()
-        var agyDump: [String] = []
-        var agyParsed: [[String: Any]] = []
-        if let agy = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.antigravity").first {
-            agyDump = AXSidebarNavigator.shared.debugDumpSidebar(pid: agy.processIdentifier)
-            agyParsed = AXSidebarNavigator.shared.readSidebarConversations(pid: agy.processIdentifier, limit: 15).map { item in
-                [
-                    "title": item.title,
-                    "statusHint": item.statusHint?.rawValue ?? "nil",
-                    "remoteHost": item.remoteHostLabel ?? "",
-                    "relTime": item.relativeTimeText ?? "",
-                    "isPinned": item.isPinned
-                ]
-            }
-        }
         let visibleSummary: [[String: Any]] = sessions.map { s in
             [
                 "id": s.id,
@@ -481,22 +394,17 @@ public final class SessionStore: ObservableObject {
             ]
         }
         let payload: [String: Any] = [
-            "accessibilityTrusted": trusted,
+            "accessibilityEnabled": useAccessibility,
+            "accessibilityTrusted": accessibilityTrusted,
             "visibleSessions": visibleSummary,
-            "sidebarParsed": agyParsed,
-            "lastJumpTrace": AXSidebarNavigator.shared.lastTrace,
-            "antigravitySidebar": agyDump
+            "remoteSidebarCount": sidebar.sessions.count,
+            "lastJumpTrace": AXSidebarNavigator.shared.lastTrace
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]),
               let str = String(data: data, encoding: .utf8) else {
             return "{}"
         }
         return str
-    }
-
-    public var visibleHiddenCount: Int {
-        let allIds = allSessions.map(\.id) + allSessions.flatMap { $0.sideChats.map(\.id) }
-        return allIds.filter { hiddenSessionIds.contains($0) }.count
     }
 
     public var waitingCount: Int {

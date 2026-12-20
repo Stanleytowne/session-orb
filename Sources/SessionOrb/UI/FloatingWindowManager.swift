@@ -283,10 +283,10 @@ public final class FloatingWindowManager: ObservableObject {
             panelHeight: height,
             onSelectSession: { [weak self] session in
                 guard let self else { return }
-                self.store.markAsRead(session)
-                self.jumpService.jump(to: session)
-                if !self.isPinned {
-                    self.hidePopover(immediate: true)
+                self.jumpService.jump(to: session, useAccessibility: self.store.canUseAccessibility) { [weak self] result in
+                    guard let self else { return }
+                    if result == .openedTarget { self.store.markAsRead(session) }
+                    if !self.isPinned { self.hidePopover(immediate: true) }
                 }
             },
             onResetPosition: { [weak self] in

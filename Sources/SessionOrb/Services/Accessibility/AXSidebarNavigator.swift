@@ -6,7 +6,6 @@ import Foundation
 public final class AXSidebarNavigator {
     public static let shared = AXSidebarNavigator()
 
-    private var hasPromptedThisSession = false
     private let traceLock = NSLock()
     private var _lastTrace: [String] = []
 
@@ -30,12 +29,6 @@ public final class AXSidebarNavigator {
         AXIsProcessTrusted()
     }
 
-    public func ensurePermissionPromptedOnce() {
-        guard !AXIsProcessTrusted(), !hasPromptedThisSession else { return }
-        hasPromptedThisSession = true
-        Self.requestAccessibilityPermission()
-    }
-
     public static func requestAccessibilityPermission() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let options = [key: true] as CFDictionary
@@ -56,10 +49,6 @@ public final class AXSidebarNavigator {
             sidebarMaxWidth: sidebarMaxWidth,
             limit: limit
         )
-    }
-
-    public func debugDumpSidebar(pid: pid_t) -> [String] {
-        AXSidebarScanner.debugDumpSidebar(pid: pid)
     }
 
     public static func extractConversationItem(
@@ -111,7 +100,7 @@ public final class AXSidebarNavigator {
         sidebarMaxWidth: CGFloat = 430,
         allowSearchFallback: Bool = true
     ) -> Bool {
-        var trace: [String] = ["target=\(title)", "pid=\(pid)", "trusted=\(AXIsProcessTrusted())"]
+        var trace: [String] = ["pid=\(pid)", "trusted=\(AXIsProcessTrusted())"]
         defer { recordTrace(trace) }
 
         guard AXIsProcessTrusted() else {
@@ -213,7 +202,10 @@ public final class AXSidebarNavigator {
         let strippedC = c.trimmingCharacters(in: CharacterSet(charactersIn: ".… "))
         let strippedT = t.trimmingCharacters(in: CharacterSet(charactersIn: ".… "))
         guard strippedC.count >= 6, strippedT.count >= 6 else { return false }
-        return strippedT.hasPrefix(strippedC) || strippedC.hasPrefix(strippedT)
+        let candidateClipped = c.hasSuffix("…") || c.hasSuffix("...")
+        let targetClipped = t.hasSuffix("…") || t.hasSuffix("...")
+        return (candidateClipped && strippedT.hasPrefix(strippedC))
+            || (targetClipped && strippedC.hasPrefix(strippedT))
     }
 
     public static func normalize(_ text: String) -> String {
@@ -301,47 +293,30 @@ public final class AXSidebarNavigator {
             return false
         }
 
-        let inputDeadline = Date().addingTimeInterval(0.50)
-        while Date() < inputDeadline {
-            if findSearchTextField(in: window) != nil { break }
-            Thread.sleep(forTimeInterval: 0.05)
+        let inputDeadline = Date().addingTimeInterval(0.5)
+        var field: AXUIElement?
+        while field == nil && Date() < inputDeadline {
+            field = findSearchTextField(in: window)
+            if field == nil { Thread.sleep(forTimeInterval: 0.05) }
         }
-        Thread.sleep(forTimeInterval: 0.06)
-
-        let pasteboard = NSPasteboard.general
-        let savedString = pasteboard.string(forType: .string)
-        DispatchQueue.main.sync {
-            pasteboard.clearContents()
-            pasteboard.setString(query, forType: .string)
+        // No global keys or pasteboard writes. Only change the target app's focused search field.
+        guard let field, AXElementHelpers.belongsToActiveApp(field),
+              AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, query as CFString) == .success else {
+            trace.append("searchField=unavailable")
+            return false
         }
-
-        AXElementHelpers.sendKeyCombo(keyCode: 9, flags: .maskCommand) // Cmd+V
-
         let normalizedQuery = normalize(query)
-        let resultsDeadline = Date().addingTimeInterval(1.10)
-        var clickedResult = false
-        while Date() < resultsDeadline {
+        let deadlineForResults = Date().addingTimeInterval(1.1)
+        while Date() < deadlineForResults && AXElementHelpers.belongsToActiveApp(window) {
             Thread.sleep(forTimeInterval: 0.07)
-            if let resultEl = findSearchResultMatch(in: window, normalizedTarget: normalizedQuery),
-               AXElementHelpers.activateElement(resultEl) {
-                clickedResult = true
-                trace.append("searchResult=clicked_ax")
-                break
+            if let result = findSearchResultMatch(in: window, normalizedTarget: normalizedQuery),
+               AXElementHelpers.activateElement(result) {
+                trace.append("searchResult=matched")
+                return true
             }
         }
-
-        if !clickedResult {
-            trace.append("searchResult=return_fallback")
-            AXElementHelpers.sendKeyCombo(keyCode: 36, flags: []) // Return
-        }
-
-        if let savedString {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                pasteboard.clearContents()
-                pasteboard.setString(savedString, forType: .string)
-            }
-        }
-        return true
+        trace.append("searchResult=not_found")
+        return false
     }
 
     private static func findSearchTextField(in window: AXUIElement) -> AXUIElement? {

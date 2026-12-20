@@ -82,55 +82,37 @@ enum AXElementHelpers {
         return output
     }
 
-    static func collectSubtreeStrings(of root: AXUIElement, maxDepth: Int) -> [String] {
-        var result: [String] = []
-        func visit(_ element: AXUIElement, depth: Int) {
-            result.append(contentsOf: candidateStrings(of: element))
-            guard depth < maxDepth, let kids = children(of: element) else { return }
-            for kid in kids.prefix(12) {
-                visit(kid, depth: depth + 1)
-            }
-        }
-        visit(root, depth: 0)
-        return result
+    struct RowAttributes {
+        var labels = [String]()
+        var staticText = [String]()
+        var hasRowActions = false
     }
 
-    static func collectStaticTexts(of root: AXUIElement, maxDepth: Int) -> [String] {
-        var result: [String] = []
-        func visit(_ element: AXUIElement, depth: Int) {
-            if role(of: element) == (kAXStaticTextRole as String) {
-                for attr in [kAXValueAttribute, kAXTitleAttribute] {
-                    var ref: CFTypeRef?
-                    if AXUIElementCopyAttributeValue(element, attr as CFString, &ref) == .success,
-                       let text = ref as? String, !text.isEmpty {
-                        result.append(text)
-                        break
-                    }
-                }
+    /// One bounded traversal, with the role, text, classes and children batched per element.
+    static func rowAttributes(_ row: AXUIElement, deadline: Date) -> RowAttributes {
+        var result = RowAttributes()
+        let keys = [kAXRoleAttribute, kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute,
+                    "AXDOMClassList", kAXChildrenAttribute] as CFArray
+        var visited = 0
+        func visit(_ node: AXUIElement, depth: Int) {
+            guard visited < 80, Date() < deadline else { return }
+            visited += 1
+            var values: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(node, keys, [], &values) == .success,
+                  let fields = values as? [Any], fields.count == 6 else { return }
+            if depth <= 4 { result.labels += fields[1...3].compactMap { $0 as? String }.filter { !$0.isEmpty } }
+            if fields[0] as? String == kAXStaticTextRole as String,
+               let label = (fields[2] as? String) ?? (fields[1] as? String) {
+                let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { result.staticText.append(text) }
             }
-            guard depth < maxDepth, let kids = children(of: element) else { return }
-            for kid in kids.prefix(10) {
-                visit(kid, depth: depth + 1)
+            if let classes = fields[4] as? [String], classes.contains(where: { $0.contains("agy-row-actions") }) {
+                result.hasRowActions = true
             }
+            guard depth < 7, let children = fields[5] as? [AXUIElement] else { return }
+            for child in children.prefix(12) { visit(child, depth: depth + 1) }
         }
-        visit(root, depth: 0)
-        return result
-    }
-
-    static func collectDOMClasses(of root: AXUIElement, maxDepth: Int) -> [String] {
-        var result: [String] = []
-        func visit(_ element: AXUIElement, depth: Int) {
-            var classRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, "AXDOMClassList" as CFString, &classRef) == .success,
-               let list = classRef as? [String] {
-                result.append(contentsOf: list)
-            }
-            guard depth < maxDepth, let kids = children(of: element) else { return }
-            for kid in kids.prefix(10) {
-                visit(kid, depth: depth + 1)
-            }
-        }
-        visit(root, depth: 0)
+        visit(row, depth: 0)
         return result
     }
 
@@ -150,6 +132,7 @@ enum AXElementHelpers {
     }
 
     static func activateElement(_ element: AXUIElement) -> Bool {
+        guard belongsToActiveApp(element) else { return false }
         var current: AXUIElement? = element
         for _ in 0..<5 {
             guard let node = current else { break }
@@ -160,36 +143,12 @@ enum AXElementHelpers {
             current = parent(of: node)
         }
 
-        guard let rect = frame(of: element), rect.width > 2, rect.height > 2 else {
-            return false
-        }
-        return syntheticClick(at: CGPoint(x: rect.midX, y: rect.midY))
+        return false
     }
 
-    static func syntheticClick(at point: CGPoint) -> Bool {
-        let savedLocation = CGEvent(source: nil)?.location
-        guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
-            return false
-        }
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-        if let savedLocation {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-                CGWarpMouseCursorPosition(savedLocation)
-            }
-        }
-        return true
-    }
-
-    static func sendKeyCombo(keyCode: CGKeyCode, flags: CGEventFlags) {
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else {
-            return
-        }
-        down.flags = flags
-        up.flags = flags
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+    static func belongsToActiveApp(_ element: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success &&
+            NSRunningApplication(processIdentifier: pid)?.isActive == true
     }
 }

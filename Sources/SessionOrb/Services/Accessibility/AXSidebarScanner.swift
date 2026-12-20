@@ -8,7 +8,6 @@ public struct SidebarConversationItem: Equatable {
     public let isRemoteHint: Bool
     public let remoteHostLabel: String?
     public let relativeTimeText: String?
-    public let isPinned: Bool
     public let isVerifiedConversationRow: Bool
     public let yPosition: CGFloat
 
@@ -18,7 +17,6 @@ public struct SidebarConversationItem: Equatable {
         isRemoteHint: Bool,
         remoteHostLabel: String? = nil,
         relativeTimeText: String? = nil,
-        isPinned: Bool = false,
         isVerifiedConversationRow: Bool = false,
         yPosition: CGFloat
     ) {
@@ -27,7 +25,6 @@ public struct SidebarConversationItem: Equatable {
         self.isRemoteHint = isRemoteHint
         self.remoteHostLabel = remoteHostLabel
         self.relativeTimeText = relativeTimeText
-        self.isPinned = isPinned
         self.isVerifiedConversationRow = isVerifiedConversationRow
         self.yPosition = yPosition
     }
@@ -46,7 +43,10 @@ enum AXSidebarScanner {
         "feedback", "upgrade", "account", "profile", "sign out", "close",
         "collapse", "expand", "filter", "sort", "menu", "more", "edit",
         "delete", "rename", "pin", "unpin", "archive", "star", "threads",
-        "outside of project", "no project", "default", "other"
+        "outside of project", "no project", "default", "other",
+        "新对话", "新建对话", "搜索对话", "项目", "对话", "最近", "置顶", "更多", "设置", "已归档",
+        "running", "thinking", "waiting", "waiting for approval", "in progress",
+        "运行中", "等待确认", "等待允许", "待确认", "思考中", "已完成", "远程"
     ]
 
     static func readSidebarConversations(
@@ -58,6 +58,7 @@ enum AXSidebarScanner {
         guard AXIsProcessTrusted() else { return [] }
 
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.12)
         _ = AXElementHelpers.enableElectronAccessibility(for: appElement)
 
         let excludedNormalized = Set(excludedLabels.map { AXSidebarNavigator.normalize($0) })
@@ -81,7 +82,6 @@ enum AXSidebarScanner {
 
         var discovered: [SidebarConversationItem] = []
         var seenNormalizedTitles: Set<String> = []
-        var pinnedSectionEndY: CGFloat?
 
         while index < queue.count && index < maxNodes && Date() < deadline && discovered.count < limit {
             let el = queue[index]
@@ -92,118 +92,47 @@ enum AXSidebarScanner {
                 continue
             }
 
-            // Dynamically locate where the Pinned section ends before Projects / Conversations
-            if let rect, rect.midX <= sidebarRightEdge {
-                let rawHeading = AXElementHelpers.candidateStrings(of: el).first.map { AXSidebarNavigator.normalize($0) } ?? ""
-                if rawHeading == "projects" || rawHeading == "conversations" || rawHeading == "项目" || rawHeading == "对话" {
-                    if pinnedSectionEndY == nil || rect.minY < pinnedSectionEndY! {
-                        pinnedSectionEndY = rect.minY
-                    }
-                }
-            }
-
             if let rect,
                rect.width >= 95, rect.width <= sidebarMaxWidth,
                rect.height >= 20, rect.height <= 68,
                rect.midX <= sidebarRightEdge,
                rect.midY >= minY, rect.midY <= maxY,
                isLikelyRowRole(el) {
-                let texts = AXElementHelpers.collectSubtreeStrings(of: el, maxDepth: 3)
-                if var extracted = extractConversationItem(
-                    from: texts,
-                    yPosition: rect.minY,
-                    excludedNormalized: excludedNormalized
-                ) {
-                    extracted = enrichFromRowContainer(el, base: extracted)
-                    if !extracted.isVerifiedConversationRow {
-                        continue
-                    }
-                    let norm = AXSidebarNavigator.normalize(extracted.title)
-                    if !seenNormalizedTitles.contains(norm) {
-                        seenNormalizedTitles.insert(norm)
-                        discovered.append(extracted)
-                        continue
-                    }
+                let container = (AXElementHelpers.children(of: el)?.isEmpty ?? true)
+                    ? AXElementHelpers.parent(of: el) ?? el : el
+                let attributes = AXElementHelpers.rowAttributes(container, deadline: deadline)
+                if let item = verifiedRow(attributes, yPosition: rect.minY, excluded: excludedNormalized) {
+                    let key = AXSidebarNavigator.normalize(item.title) + "|" + (item.remoteHostLabel ?? "")
+                    if seenNormalizedTitles.insert(key).inserted { discovered.append(item) }
+                    continue
                 }
             }
-
-            if let kids = AXElementHelpers.children(of: el) {
-                queue.append(contentsOf: kids)
-            }
+            if let kids = AXElementHelpers.children(of: el) { queue.append(contentsOf: kids) }
         }
-
-        let sorted = discovered.sorted { $0.yPosition < $1.yPosition }
-        guard let cutoffY = pinnedSectionEndY else { return sorted }
-        return sorted.map { item in
-            SidebarConversationItem(
-                title: item.title,
-                statusHint: item.statusHint,
-                isRemoteHint: item.isRemoteHint,
-                remoteHostLabel: item.remoteHostLabel,
-                relativeTimeText: item.relativeTimeText,
-                isPinned: item.yPosition < cutoffY,
-                isVerifiedConversationRow: item.isVerifiedConversationRow,
-                yPosition: item.yPosition
-            )
-        }
+        return discovered.sorted { $0.yPosition < $1.yPosition }
     }
 
-    static func enrichFromRowContainer(_ el: AXUIElement, base: SidebarConversationItem) -> SidebarConversationItem {
-        let container: AXUIElement
-        if let kids = AXElementHelpers.children(of: el), !kids.isEmpty {
-            container = el
-        } else if let p = AXElementHelpers.parent(of: el) {
-            container = p
-        } else {
-            return base
+    static func verifiedRow(
+        _ attributes: AXElementHelpers.RowAttributes, yPosition: CGFloat, excluded: Set<String>
+    ) -> SidebarConversationItem? {
+        guard attributes.hasRowActions, !attributes.labels.contains(where: {
+            $0.localizedCaseInsensitiveContains("project options") || $0.localizedCaseInsensitiveContains("new conversation in project")
+        }) else { return nil }
+        guard let base = extractConversationItem(
+            from: attributes.staticText + attributes.labels, yPosition: yPosition, excludedNormalized: excluded
+        ) else { return nil }
+        let time = attributes.staticText.first { parseRelativeAge($0) != nil }
+        let host = attributes.staticText.first { text in
+            let key = AXSidebarNavigator.normalize(text)
+            return !AXSidebarNavigator.matchesTitle(candidate: text, target: base.title)
+                && parseRelativeAge(text) == nil && !ignoredChromeLabels.contains(key)
+                && !excluded.contains(key) && !isTimestampOrCounter(key)
         }
-
-        let containerStrings = AXElementHelpers.collectSubtreeStrings(of: container, maxDepth: 4).map { $0.lowercased() }
-        let isProjectHeader = containerStrings.contains {
-            $0.contains("project options") || $0.contains("new conversation in project")
-        }
-        if isProjectHeader {
-            return base
-        }
-
-        let allStaticTexts = AXElementHelpers.collectStaticTexts(of: container, maxDepth: 7)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        let allClasses = AXElementHelpers.collectDOMClasses(of: container, maxDepth: 7)
-        let hasRowActions = allClasses.contains { $0.contains("agy-row-actions") }
-        let relativeTime = allStaticTexts.first(where: { parseRelativeAge($0) != nil })
-
-        var remoteHost = base.remoteHostLabel
-        var isRemote = base.isRemoteHint
-        let normTitle = AXSidebarNavigator.normalize(base.title)
-        for txt in allStaticTexts {
-            let norm = AXSidebarNavigator.normalize(txt)
-            if norm == normTitle || parseRelativeAge(txt) != nil || ignoredChromeLabels.contains(norm) {
-                continue
-            }
-            remoteHost = txt
-            isRemote = true
-            break
-        }
-
-        var statusHint = base.statusHint
-        if hasRowActions && relativeTime == nil {
-            // Active conversations replace the right-side relative timestamp text with an animated status icon
-            statusHint = .running
-        } else if let relativeTime, let age = parseRelativeAge(relativeTime) {
-            statusHint = age < 7200 ? .done : .idle
-        }
-
+        // Only use the icon-without-time heuristic if the client gives no explicit status.
+        let status = base.statusHint ?? time.flatMap(parseRelativeAge).map { $0 < 7200 ? .done : .idle } ?? .running
         return SidebarConversationItem(
-            title: base.title,
-            statusHint: statusHint,
-            isRemoteHint: isRemote,
-            remoteHostLabel: remoteHost,
-            relativeTimeText: relativeTime,
-            isPinned: base.isPinned,
-            isVerifiedConversationRow: hasRowActions,
-            yPosition: base.yPosition
+            title: base.title, statusHint: status, isRemoteHint: host != nil || base.isRemoteHint,
+            remoteHostLabel: host, relativeTimeText: time, isVerifiedConversationRow: true, yPosition: yPosition
         )
     }
 
@@ -214,27 +143,27 @@ enum AXSidebarScanner {
     ) -> SidebarConversationItem? {
         guard !rawStrings.isEmpty else { return nil }
 
-        let combinedLower = rawStrings.joined(separator: " ").lowercased()
-        var statusHint: SessionStatus?
-        if combinedLower.contains("waiting") || combinedLower.contains("approval")
-            || combinedLower.contains("permission") || combinedLower.contains("needs your")
-            || combinedLower.contains("等待允许") || combinedLower.contains("需要确认") {
-            statusHint = .waitingApproval
-        } else if combinedLower.contains("running") || combinedLower.contains("thinking")
-            || combinedLower.contains("generating") || combinedLower.contains("in progress")
-            || combinedLower.contains("运行中") {
-            statusHint = .running
-        }
-
-        let isRemoteHint = combinedLower.contains("remote") || combinedLower.contains("ssh")
-            || combinedLower.contains("cloud") || combinedLower.contains("远程")
-
         for raw in rawStrings {
             let trimmed = raw
                 .replacingOccurrences(of: "\r\n", with: " ")
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if isLikelyConversationTitle(trimmed, excludedNormalized: excludedNormalized) {
+                // Status words inside a conversation title are not status indicators.
+                let hints = rawStrings.filter { $0 != raw }.map(AXSidebarNavigator.normalize)
+                var statusHint: SessionStatus?
+                if hints.contains(where: { hint in
+                    ["waiting", "approval", "permission", "needs your", "等待允许", "等待确认", "需要确认", "待确认"]
+                        .contains { hint.contains($0) }
+                }) {
+                    statusHint = .waitingApproval
+                } else if hints.contains(where: { hint in
+                    ["running", "thinking", "generating", "in progress", "运行中", "思考中"].contains { hint.contains($0) }
+                }) {
+                    statusHint = .running
+                }
+                let isRemoteHint = hints.contains { $0.contains("remote") || $0.contains("ssh") || $0.contains("远程") }
+                    || trimmed.lowercased().hasPrefix("remote ")
                 return SidebarConversationItem(
                     title: AgentSession.cleanTitle(trimmed, fallback: trimmed),
                     statusHint: statusHint,
@@ -254,7 +183,7 @@ enum AXSidebarScanner {
         if ignoredChromeLabels.contains(norm) || excludedNormalized.contains(norm) {
             return false
         }
-        if isTimestampOrCounter(norm) {
+        if isTimestampOrCounter(norm) || parseRelativeAge(norm) != nil {
             return false
         }
         if norm.hasPrefix("/") || norm.hasPrefix("http://") || norm.hasPrefix("https://") || norm.hasPrefix("file://") {
@@ -268,67 +197,19 @@ enum AXSidebarScanner {
         if norm == "now" || norm == "just now" || norm == "刚刚" {
             return 15
         }
-        let pattern = #"^(\d+)\s*(s|m|h|d|w|mo|y)$"#
-        if let regex = try? NSRegularExpression(pattern: pattern),
-           let match = regex.firstMatch(in: norm, range: NSRange(location: 0, length: (norm as NSString).length)),
-           match.numberOfRanges >= 3 {
-            let ns = norm as NSString
-            guard let num = Double(ns.substring(with: match.range(at: 1))) else { return nil }
-            switch ns.substring(with: match.range(at: 2)) {
-            case "s": return num
-            case "m": return num * 60
-            case "h": return num * 3600
-            case "d": return num * 86400
-            case "w": return num * 7 * 86400
-            case "mo": return num * 30 * 86400
-            case "y": return num * 365 * 86400
-            default: return nil
-            }
+        let digits = norm.prefix { $0.isNumber }
+        guard let count = Double(digits), count.isFinite, count >= 0, count <= 1_000_000 else { return nil }
+        let unit = norm.dropFirst(digits.count).trimmingCharacters(in: .whitespaces)
+        switch unit {
+        case "s", "秒", "秒前": return count
+        case "m", "分钟", "分钟前": return count * 60
+        case "h", "小时", "小时前": return count * 3600
+        case "d", "天", "天前": return count * 86400
+        case "w", "周", "周前": return count * 7 * 86400
+        case "mo", "个月", "个月前": return count * 30 * 86400
+        case "y", "年", "年前": return count * 365 * 86400
+        default: return nil
         }
-        return nil
-    }
-
-    static func debugDumpSidebar(pid: pid_t) -> [String] {
-        guard AXIsProcessTrusted() else { return ["not_trusted"] }
-        let appElement = AXUIElementCreateApplication(pid)
-        _ = AXElementHelpers.enableElectronAccessibility(for: appElement)
-
-        let windows = AXElementHelpers.orderedWindows(for: appElement)
-        var out: [String] = ["windows=\(windows.count)"]
-        guard let window = windows.first(where: { (AXElementHelpers.frame(of: $0)?.width ?? 0) > 300 }),
-              let winFrame = AXElementHelpers.frame(of: window) else {
-            return out
-        }
-        out.append("mainWin=\(Int(winFrame.minX)),\(Int(winFrame.minY)) \(Int(winFrame.width))x\(Int(winFrame.height))")
-        let sidebarRightEdge = winFrame.minX + min(420, winFrame.width * 0.45)
-
-        var queue: [AXUIElement] = [window]
-        var index = 0
-        let deadline = Date().addingTimeInterval(0.35)
-        var textSamples: [String] = []
-
-        while index < queue.count && index < 5000 && Date() < deadline && textSamples.count < 40 {
-            let el = queue[index]
-            index += 1
-
-            let rect = AXElementHelpers.frame(of: el)
-            if let rect, rect.width > 0, rect.minX > sidebarRightEdge {
-                continue
-            }
-
-            let texts = AXElementHelpers.candidateStrings(of: el)
-            if !texts.isEmpty, let rect, rect.width > 0, rect.midX <= sidebarRightEdge {
-                let role = AXElementHelpers.role(of: el) ?? "?"
-                textSamples.append("[\(role) x=\(Int(rect.minX)) y=\(Int(rect.minY)) w=\(Int(rect.width)) h=\(Int(rect.height))] \(texts.joined(separator: " | ").prefix(80))")
-            }
-
-            if let kids = AXElementHelpers.children(of: el) {
-                queue.append(contentsOf: kids)
-            }
-        }
-        out.append("visited=\(index)")
-        out.append(contentsOf: textSamples)
-        return out
     }
 
     private static func isTimestampOrCounter(_ norm: String) -> Bool {

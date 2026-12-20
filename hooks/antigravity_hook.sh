@@ -4,12 +4,13 @@ set -euo pipefail
 
 PAYLOAD="$(cat)"
 
-python3 - "$PAYLOAD" <<'PY' >/dev/null 2>&1 &
-import json, sys, time, urllib.request
+# Keep prompts out of process arguments, including very large hook inputs.
+python3 - 3<<<"$PAYLOAD" <<'PY' >/dev/null 2>&1 &
+import json, os, sys, time, urllib.request
 
-raw = sys.argv[1] if len(sys.argv) > 1 else ""
 try:
-    data = json.loads(raw)
+    with os.fdopen(3, encoding="utf-8") as payload:
+        data = json.load(payload)
 except Exception:
     sys.exit(0)
 

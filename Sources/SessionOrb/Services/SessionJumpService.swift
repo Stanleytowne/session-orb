@@ -1,56 +1,56 @@
 import AppKit
 import ApplicationServices
-import Foundation
 
 public final class SessionJumpService {
     public static let shared = SessionJumpService()
-
     private let sidebarNavigator: AXSidebarNavigator
+    private var requestID = UUID()
+
+    enum Route: Equatable {
+        case link(URL)
+        case activate(String)
+        case sidebar(bundle: String, title: String, sideTitle: String?, workspace: String?)
+        case unavailable
+    }
+
+    enum Outcome {
+        case openedTarget
+        case activatedApp
+        case notFound
+        case unavailable
+    }
 
     public init(sidebarNavigator: AXSidebarNavigator = .shared) {
         self.sidebarNavigator = sidebarNavigator
     }
 
-    public func jump(to session: AgentSession) {
-        jump(to: session.jumpTarget)
-    }
-
-    public func jump(to target: JumpTarget) {
+    /// Opening a URL only proves Launch Services accepted it. Never issue an
+    /// additional sidebar click for Codex. DSH 0.3.0-rc.4 only handles dsh://open.
+    static func route(for target: JumpTarget, useAccessibility: Bool) -> Route {
         switch target {
         case let .codexThread(id, hostId):
-            jumpToCodex(threadId: id, hostId: hostId)
-
-        case let .antigravityConversation(_, title, workspacePath):
-            let hint = workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? title
-            let pid = activateApp(bundleId: "com.google.antigravity", fallbackAppName: "Antigravity", windowHint: hint)
-            scheduleSidebarSelect(pid: pid, bundleId: "com.google.antigravity", title: title, sideTitle: nil, promptIfMissingPermission: true)
-
-        case let .antigravitySideChat(_, parentTitle, _, sideTitle, workspacePath):
-            let hint = workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? parentTitle
-            let pid = activateApp(bundleId: "com.google.antigravity", fallbackAppName: "Antigravity", windowHint: hint)
-            scheduleSidebarSelect(pid: pid, bundleId: "com.google.antigravity", title: parentTitle, sideTitle: sideTitle, promptIfMissingPermission: true)
-
-        case let .deepseekHarnessSession(id, title, workspacePath):
-            let hint = workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? title
-            let pid = activateApp(bundleId: "com.deepseek.dsh", fallbackAppName: "DeepSeek Harness", windowHint: hint)
-            if let url = Self.deepseekHarnessURL(sessionId: id) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-            scheduleSidebarSelect(pid: pid, bundleId: "com.deepseek.dsh", title: title, sideTitle: nil, promptIfMissingPermission: false)
-
-        case let .url(urlString):
-            if let url = URL(string: urlString) {
-                NSWorkspace.shared.open(url)
-            }
-
-        case let .bundleIdentifier(bundleId, windowHint):
-            _ = activateApp(bundleId: bundleId, fallbackAppName: nil, windowHint: windowHint)
+            return codexDeepLink(threadId: id, hostId: hostId).map(Route.link) ?? .unavailable
+        case let .antigravityConversation(_, title, workspace):
+            return useAccessibility
+                ? .sidebar(bundle: "com.google.antigravity", title: title, sideTitle: nil, workspace: workspace)
+                : .activate("com.google.antigravity")
+        case let .antigravitySideChat(_, title, _, side, workspace):
+            return useAccessibility
+                ? .sidebar(bundle: "com.google.antigravity", title: title, sideTitle: side, workspace: workspace)
+                : .activate("com.google.antigravity")
+        case let .deepseekHarnessSession(_, title, workspace):
+            return useAccessibility
+                ? .sidebar(bundle: "com.deepseek.dsh", title: title, sideTitle: nil, workspace: workspace)
+                : .activate("com.deepseek.dsh")
+        case let .url(raw):
+            return URL(string: raw).map(Route.link) ?? .unavailable
+        case let .bundleIdentifier(bundle, _):
+            return .activate(bundle)
         }
     }
 
     public static func codexDeepLink(threadId: String, hostId: String?) -> URL? {
+        guard !threadId.isEmpty, !threadId.contains("/"), threadId != ".", threadId != ".." else { return nil }
         var components = URLComponents()
         components.scheme = "codex"
         components.host = "threads"
@@ -61,140 +61,94 @@ public final class SessionJumpService {
         return components.url
     }
 
-    public static func deepseekHarnessURL(sessionId: String) -> URL? {
-        var components = URLComponents()
-        components.scheme = "dsh"
-        components.host = "session"
-        components.path = "/\(sessionId)"
-        return components.url
-    }
-
-    private func jumpToCodex(threadId: String, hostId: String?) {
-        let pid = activateApp(bundleId: "com.openai.chat", fallbackAppName: "ChatGPT", windowHint: nil)
-        guard let url = Self.codexDeepLink(threadId: threadId, hostId: hostId) else { return }
-
-        // If Codex Desktop is on another Space, wait briefly for Space transition before firing deep link
-        if let pid, AXSidebarNavigator.hasAccessibilityPermission() {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                _ = self?.sidebarNavigator.waitForVisibleWindow(pid: pid, timeout: 0.85)
-                DispatchQueue.main.async {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-        } else {
-            NSWorkspace.shared.open(url)
+    func jump(to session: AgentSession, useAccessibility: Bool, completion: @escaping (Outcome) -> Void) {
+        let id = UUID()
+        requestID = id
+        let finish: (Outcome) -> Void = { [weak self] result in
+            guard self?.requestID == id else { return }
+            completion(result)
         }
-    }
-
-    private func scheduleSidebarSelect(
-        pid: pid_t?,
-        bundleId: String,
-        title: String,
-        sideTitle: String?,
-        promptIfMissingPermission: Bool
-    ) {
-        if !AXSidebarNavigator.hasAccessibilityPermission() {
-            if promptIfMissingPermission {
-                sidebarNavigator.ensurePermissionPromptedOnce()
-            }
-            return
-        }
-
-        let allowSearchFallback = (bundleId == "com.google.antigravity")
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-
-            // Wait dynamically for the target app to finish launching / switching Spaces
-            var resolvedPid = pid
-            let resolveDeadline = Date().addingTimeInterval(1.2)
-            while resolvedPid == nil && Date() < resolveDeadline {
-                Thread.sleep(forTimeInterval: 0.05)
-                resolvedPid = DispatchQueue.main.sync {
-                    NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first?.processIdentifier
-                }
-            }
-            guard let targetPid = resolvedPid else { return }
-
-            _ = self.sidebarNavigator.waitForVisibleWindow(pid: targetPid, timeout: 1.4)
-
-            // Fast path: click directly in visible left sidebar
-            var switched = self.sidebarNavigator.selectConversation(
-                pid: targetPid,
-                title: title,
-                allowSearchFallback: false
-            )
-            // Retry once after AX hydration, then use Search Conversations fallback if scrolled off-screen
-            if !switched {
-                Thread.sleep(forTimeInterval: 0.14)
-                switched = self.sidebarNavigator.selectConversation(
-                    pid: targetPid,
-                    title: title,
-                    allowSearchFallback: allowSearchFallback
-                )
-            }
-
-            // Stage 2: poll for side-chat tab/pill after parent view finishes rendering
-            if switched, let sideTitle, !sideTitle.isEmpty {
-                let sideDeadline = Date().addingTimeInterval(1.2)
-                Thread.sleep(forTimeInterval: 0.18)
-                while Date() < sideDeadline {
-                    if self.sidebarNavigator.selectSideChatInWindow(pid: targetPid, sideTitle: sideTitle) {
-                        break
+        switch Self.route(for: session.jumpTarget, useAccessibility: useAccessibility) {
+        case .unavailable:
+            finish(.unavailable)
+        case let .link(url):
+            let workspace = NSWorkspace.shared
+            let opened = workspace.urlForApplication(toOpen: url) != nil && workspace.open(url)
+            finish(opened ? .openedTarget : .unavailable)
+        case let .activate(bundle):
+            activateApp(bundle) { finish($0 == nil ? .unavailable : .activatedApp) }
+        case let .sidebar(bundle, title, sideTitle, workspace):
+            activateApp(bundle) { [weak self] app in
+                guard let self, self.requestID == id else { return }
+                guard let app else { finish(.unavailable); return }
+                let pid = app.processIdentifier
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let navigator = self.sidebarNavigator
+                    func current() -> Bool {
+                        DispatchQueue.main.sync { self.requestID == id && app.isActive }
                     }
-                    Thread.sleep(forTimeInterval: 0.11)
+                    guard navigator.waitForVisibleWindow(pid: pid, timeout: 2), current() else {
+                        DispatchQueue.main.async { finish(.notFound) }
+                        return
+                    }
+                    if let workspace, !workspace.isEmpty {
+                        self.raiseMatchingWindow(pid: pid, hint: URL(fileURLWithPath: workspace).lastPathComponent)
+                    }
+                    var found = navigator.selectConversation(pid: pid, title: title, allowSearchFallback: false)
+                    if !found && current() {
+                        Thread.sleep(forTimeInterval: 0.14)
+                        if current() {
+                            found = navigator.selectConversation(
+                                pid: pid, title: title, allowSearchFallback: bundle == "com.google.antigravity"
+                            )
+                        }
+                    }
+                    if found, let sideTitle, !sideTitle.isEmpty {
+                        found = false
+                        let deadline = Date().addingTimeInterval(1.4)
+                        while Date() < deadline && current() {
+                            Thread.sleep(forTimeInterval: 0.12)
+                            if navigator.selectSideChatInWindow(pid: pid, sideTitle: sideTitle) {
+                                found = true
+                                break
+                            }
+                        }
+                    }
+                    let result: Outcome = found ? .openedTarget : .notFound
+                    DispatchQueue.main.async { finish(result) }
                 }
             }
         }
     }
 
-    @discardableResult
-    private func activateApp(bundleId: String, fallbackAppName: String?, windowHint: String?) -> pid_t? {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first
-        if let app = running {
+    private func activateApp(_ bundle: String, completion: @escaping (NSRunningApplication?) -> Void) {
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first {
             app.unhide()
             app.activate(options: [.activateAllWindows])
-            if let windowHint, !windowHint.isEmpty {
-                raiseMatchingWindow(pid: app.processIdentifier, hint: windowHint)
-            }
-            return app.processIdentifier
+            completion(app)
+            return
         }
-
-        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = true
-            NSWorkspace.shared.openApplication(at: appURL, configuration: config)
-            return nil
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else {
+            completion(nil)
+            return
         }
-
-        if let fallbackAppName {
-            let path = "/Applications/\(fallbackAppName).app"
-            if FileManager.default.fileExists(atPath: path) {
-                let config = NSWorkspace.OpenConfiguration()
-                config.activates = true
-                NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: config)
-            }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { app, _ in
+            DispatchQueue.main.async { completion(app) }
         }
-        return nil
     }
 
     private func raiseMatchingWindow(pid: pid_t, hint: String) {
-        guard AXIsProcessTrusted() else { return }
-        let appElement = AXUIElementCreateApplication(pid)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success,
-              let windows = value as? [AXUIElement] else {
-            return
-        }
-
-        let needle = hint.lowercased()
+        guard !hint.isEmpty else { return }
+        let app = AXUIElementCreateApplication(pid)
+        let windows = AXElementHelpers.orderedWindows(for: app)
+        guard windows.count > 1 else { return }
         for window in windows {
-            var titleRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success,
-               let title = titleRef as? String,
-               title.lowercased().contains(needle) {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &value) == .success,
+               let title = value as? String, title.localizedCaseInsensitiveContains(hint) {
                 AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-                AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
                 return
             }
         }

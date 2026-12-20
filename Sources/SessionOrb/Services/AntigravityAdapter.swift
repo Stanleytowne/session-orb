@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 
 public struct AntigravitySideQuestion: Equatable {
@@ -12,39 +11,31 @@ public final class AntigravityAdapter: SessionAdapter {
     public let source: SessionSource = .antigravity
     private let baseDir: String
     private let configDir: String
-    private let sidebarNavigator: AXSidebarNavigator
-    private let cacheLock = NSLock()
-    private var cachedRemoteSessions: [AgentSession] = []
+    private let projects = LocalFileCache<(String, String)>()
+    private let annotations = LocalFileCache<Annotation>()
+
+    private struct Annotation {
+        let archived: Bool
+        let lastView: Date?
+        let sides: [AntigravitySideQuestion]
+    }
 
     public init(
         baseDir: String = NSHomeDirectory() + "/.gemini/antigravity",
-        configDir: String = NSHomeDirectory() + "/.gemini/config",
-        sidebarNavigator: AXSidebarNavigator = .shared
+        configDir: String = NSHomeDirectory() + "/.gemini/config"
     ) {
         self.baseDir = baseDir
         self.configDir = configDir
-        self.sidebarNavigator = sidebarNavigator
     }
 
+    /// This adapter is deliberately file-only. The optional remote sidebar has
+    /// its own queue and cadence, so a slow or unavailable UI cannot block it.
     public func fetchSessions(limit: Int = 15) -> [AgentSession] {
+        guard limit > 0 else { return [] }
         let projectNames = loadProjectNames()
-        let localSessions = fetchLocalSessions(limit: limit, projectNames: projectNames)
-        let nestedLocalSessions = attachSideChats(to: localSessions)
-
-        // Discover remote Antigravity sessions (`rc~...`) directly from Antigravity's live sidebar
-        // when Accessibility permission is granted, since remote sessions are streamed in-memory
-        // and not stored in local conversation_summaries.db.
-        let excludedForRemote = nestedLocalSessions + nestedLocalSessions.flatMap(\.sideChats)
-        let remoteSessions = fetchLiveRemoteSidebarSessions(
-            excludingLocal: excludedForRemote,
-            projectNames: Set(projectNames.values),
-            limit: 8
-        )
-
-        return (nestedLocalSessions + remoteSessions)
-            .sorted(by: AgentSession.sortOrder)
-            .prefix(max(limit, 24))
-            .map { $0 }
+        let local = fetchLocalSessions(limit: limit, projectNames: projectNames)
+        let rows = attachSideChats(to: local).sorted(by: AgentSession.sortOrder)
+        return Array(rows.prefix(max(limit, rows.filter { $0.effectiveStatus.needsAttention }.count)))
     }
 
     private func fetchLocalSessions(limit: Int, projectNames: [String: String]) -> [AgentSession] {
@@ -94,7 +85,7 @@ public final class AntigravityAdapter: SessionAdapter {
             let workspaceUris = SQLiteReader.string(stmt, 6) ?? ""
             let projectId = SQLiteReader.string(stmt, 7) ?? ""
 
-            let updatedAt = Self.parseTimestamp(modifiedStr) ?? now
+            guard let updatedAt = Self.parseTimestamp(modifiedStr) else { return }
             let workspacePath = Self.extractPrimaryWorkspacePath(from: workspaceUris)
             let projectName = projectNames[projectId]
             let workspaceName = projectName ?? workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -113,7 +104,7 @@ public final class AntigravityAdapter: SessionAdapter {
             )
             var detail: String? = status == .running ? "执行中" : nil
 
-            if !status.isActive, let childStatus = activeChildStatusByParent[id] {
+            if let childStatus = activeChildStatusByParent[id], childStatus < status {
                 status = childStatus
                 detail = childStatus == .waitingApproval ? "子任务等待确认" : "子任务运行中"
             }
@@ -153,18 +144,30 @@ public final class AntigravityAdapter: SessionAdapter {
         var parentsById = Dictionary(uniqueKeysWithValues: parentSessions.map { ($0.rawId, $0) })
         let now = Date()
 
-        // Scan all lightweight annotation .pbtxt files so even pre-existing side chats
-        // attached to older parent conversations are immediately detected when resumed.
+        // Check metadata for all annotations so a side chat can revive an older parent.
+        // Unchanged files reuse just their parsed fields, never the entire transcript.
         for url in urls where url.pathExtension == "pbtxt" {
-            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
             let parentId = url.deletingPathExtension().lastPathComponent
-
-            guard let content = try? String(contentsOf: url, encoding: .utf8),
-                  content.contains("side_question_cascade_ids") else {
+            guard let stamp = FileStamp(url.path),
+                  let annotation = annotations.value(at: url.path, stamp: stamp, read: {
+                      guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+                      let archived = content.range(of: #"(?:^|\s)archived:\s*true\b"#, options: .regularExpression) != nil
+                      let lastView = Self.firstRegexMatch(in: content, pattern: #"last_user_view_time:\s*\{\s*seconds:\s*(\d+)"#)
+                          .flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
+                      let sides = content.contains("side_question_cascade_ids")
+                          ? Self.parseSideQuestions(fromPbtxt: content, parentId: parentId) : []
+                      return Annotation(archived: archived, lastView: lastView, sides: sides)
+                  }) else { continue }
+            if annotation.archived {
+                parentsById[parentId] = nil
                 continue
             }
-
-            let parsedSideChats = Self.parseSideQuestions(fromPbtxt: content, parentId: parentId)
+            if let lastView = annotation.lastView, let parent = parentsById[parentId],
+               lastView >= parent.updatedAt {
+                parentsById[parentId]?.canInferUnread = false
+            }
+            let mtime = stamp.modified
+            let parsedSideChats = annotation.sides
             var activeOrRecentSideChats: [AgentSession] = []
 
             for side in parsedSideChats {
@@ -230,7 +233,10 @@ public final class AntigravityAdapter: SessionAdapter {
             }
         }
 
-        return Array(parentsById.values)
+        annotations.retain(paths: Set(urls.map(\.path)))
+        // Some versions also index a side question as an independent top-level row.
+        let nested = Set(parentsById.values.flatMap { $0.sideChats.map(\.rawId) })
+        return parentsById.values.filter { !nested.contains($0.rawId) }
     }
 
     private func inspectSideChatLiveState(
@@ -238,19 +244,19 @@ public final class AntigravityAdapter: SessionAdapter {
         fallbackDate: Date,
         now: Date
     ) -> (SessionStatus, String?, Date) {
-        let fm = FileManager.default
         let transcriptPath = baseDir + "/brain/\(sideId)/.system_generated/logs/transcript.jsonl"
         let walPath = baseDir + "/conversations/\(sideId).db-wal"
 
-        let transcriptMtime = (try? fm.attributesOfItem(atPath: transcriptPath))?[.modificationDate] as? Date
-        let walMtime = (try? fm.attributesOfItem(atPath: walPath))?[.modificationDate] as? Date
+        let transcript = FileStamp(transcriptPath)
+        let transcriptMtime = transcript?.modified
+        let walMtime = FileStamp(walPath)?.modified
 
         // Never trust conversations/<id>.db mtime — Antigravity periodically checkpoints/vacuums
         // old SQLite files, which would falsely stamp weeks-old side chats as "just now".
         // Always prefer the real `created_at` timestamp from the last JSONL step in transcript.jsonl.
         var lastStepDate: Date? = nil
         var inferredFromTranscript: (SessionStatus, String?)? = nil
-        if let tailText = Self.readFileTail(path: transcriptPath, maxBytes: 16384) {
+        if let tailText = transcript?.tail(of: transcriptPath) {
             lastStepDate = Self.extractLastTranscriptTimestamp(tailText: tailText)
             let effectiveDate = lastStepDate ?? transcriptMtime ?? .distantPast
             inferredFromTranscript = Self.inferTranscriptStatus(
@@ -323,7 +329,7 @@ public final class AntigravityAdapter: SessionAdapter {
 
         var seen: Set<String> = []
         var items: [AntigravitySideQuestion] = []
-        for id in ids where !seen.contains(id) {
+        for id in ids where !seen.contains(id) && id != parentId && !id.contains("/") && id != ".." && id != "." {
             seen.insert(id)
             items.append(AntigravitySideQuestion(
                 id: id,
@@ -349,13 +355,13 @@ public final class AntigravityAdapter: SessionAdapter {
             let toolNames = toolCalls.compactMap { ($0["name"] as? String)?.lowercased() }
 
             if statusStr.contains("WAITING") || statusStr.contains("APPROVAL") || statusStr.contains("PENDING_USER") {
-                return (.waitingApproval, "等待允许")
+                return fileAge < 7200 ? (.waitingApproval, "等待确认") : (.idle, nil)
             }
             if toolNames.contains("ask_question") && fileAge < 1800 {
                 return (.waitingApproval, "等待回答")
             }
             if statusStr.contains("RUNNING") || statusStr.contains("IN_PROGRESS") || statusStr.contains("GENERATING") {
-                return (.running, "Side 运行中")
+                return fileAge < 600 ? (.running, "子会话运行中") : (.idle, nil)
             }
             if statusStr.contains("ERROR") || statusStr.contains("FAILED") {
                 return (.error, "执行出错")
@@ -379,21 +385,6 @@ public final class AntigravityAdapter: SessionAdapter {
             return (fileAge < 7200 ? .done : .idle, nil)
         }
         return nil
-    }
-
-    private static func readFileTail(path: String, maxBytes: UInt64) -> String? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let handle = FileHandle(forReadingAtPath: path) else {
-            return nil
-        }
-        defer { try? handle.close() }
-        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-        let toRead = min(fileSize, maxBytes)
-        if fileSize > toRead {
-            try? handle.seek(toOffset: fileSize - toRead)
-        }
-        guard let data = try? handle.readToEnd() else { return nil }
-        return String(data: data, encoding: .utf8)
     }
 
     private static func firstRegexMatch(in text: String, pattern: String) -> String? {
@@ -422,84 +413,6 @@ public final class AntigravityAdapter: SessionAdapter {
         return raw.replacingOccurrences(of: "\\\"", with: "\"")
     }
 
-    private func fetchLiveRemoteSidebarSessions(
-        excludingLocal localSessions: [AgentSession],
-        projectNames: Set<String>,
-        limit: Int
-    ) -> [AgentSession] {
-        guard AXSidebarNavigator.hasAccessibilityPermission() else { return [] }
-        guard let agyApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.antigravity").first else {
-            cacheLock.lock()
-            cachedRemoteSessions = []
-            cacheLock.unlock()
-            return []
-        }
-
-        let sidebarItems = sidebarNavigator.readSidebarConversations(
-            pid: agyApp.processIdentifier,
-            excludedLabels: projectNames,
-            limit: 24
-        )
-
-        // When Antigravity is on another Space or temporarily hidden, AX returns 0 windows.
-        // Keep the last discovered remote sessions so they never flicker or disappear.
-        if sidebarItems.isEmpty {
-            cacheLock.lock()
-            let cached = cachedRemoteSessions
-            cacheLock.unlock()
-            return cached
-        }
-
-        let now = Date()
-        var remoteSessions: [AgentSession] = []
-
-        for (idx, item) in sidebarItems.enumerated() {
-            if remoteSessions.count >= limit { break }
-
-            let matchesLocal = localSessions.contains { local in
-                AXSidebarNavigator.matchesTitle(candidate: item.title, target: local.title)
-            }
-            if matchesLocal { continue }
-
-            // Use real live status and real relative timestamp parsed from the sidebar row.
-            let status = item.statusHint ?? .done
-            let resolvedDate: Date
-            if status.isActive {
-                resolvedDate = now.addingTimeInterval(Double(-idx))
-            } else if let rel = item.relativeTimeText, let age = AXSidebarNavigator.parseRelativeAge(rel) {
-                resolvedDate = now.addingTimeInterval(-age)
-            } else if item.isPinned {
-                resolvedDate = now.addingTimeInterval(Double(-3600 - idx * 300))
-            } else {
-                resolvedDate = now.addingTimeInterval(Double(-10800 - idx * 600))
-            }
-            let slug = AXSidebarNavigator.normalize(item.title)
-
-            remoteSessions.append(AgentSession(
-                id: "antigravity:remote:\(slug)",
-                rawId: "remote:\(slug)",
-                source: .antigravity,
-                title: item.title,
-                subtitle: nil,
-                workspace: nil,
-                status: status,
-                detail: status == .running ? "远程运行中" : nil,
-                isRemote: true,
-                remoteHostLabel: item.remoteHostLabel ?? "Remote",
-                updatedAt: resolvedDate,
-                jumpTarget: .antigravityConversation(id: "remote:\(slug)", title: item.title, workspacePath: nil)
-            ))
-        }
-
-        if !remoteSessions.isEmpty {
-            cacheLock.lock()
-            cachedRemoteSessions = remoteSessions
-            cacheLock.unlock()
-        }
-
-        return remoteSessions
-    }
-
     private func loadProjectNames() -> [String: String] {
         let projectsDir = configDir + "/projects"
         let fm = FileManager.default
@@ -513,16 +426,16 @@ public final class AntigravityAdapter: SessionAdapter {
 
         var map: [String: String] = [:]
         for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let id = obj["id"] as? String,
-                  let name = obj["name"] as? String,
-                  !name.isEmpty,
-                  !name.hasPrefix("swarm/") else {
-                continue
-            }
+            guard let stamp = FileStamp(file.path),
+                  let (id, name) = projects.value(at: file.path, stamp: stamp, read: {
+                      guard let data = try? Data(contentsOf: file),
+                            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                            let id = obj["id"] as? String, let name = obj["name"] as? String else { return nil }
+                      return (id, name)
+                  }), !name.isEmpty, !name.hasPrefix("swarm/") else { continue }
             map[id] = name
         }
+        projects.retain(paths: Set(files.map(\.path)))
         return map
     }
 
@@ -552,21 +465,8 @@ public final class AntigravityAdapter: SessionAdapter {
         guard !text.isEmpty else { return nil }
         let normalized = text.replacingOccurrences(of: " ", with: "T")
 
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = isoFrac.date(from: normalized) { return d }
-
-        let isoPlain = ISO8601DateFormatter()
-        isoPlain.formatOptions = [.withInternetDateTime]
-        if let d = isoPlain.date(from: normalized) { return d }
-
-        let fallback = DateFormatter()
-        fallback.locale = Locale(identifier: "en_US_POSIX")
-        fallback.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXXXX"
-        if let d = fallback.date(from: normalized) { return d }
-
-        fallback.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
-        return fallback.date(from: normalized)
+        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: normalized.contains("."))
+        return try? format.parse(normalized)
     }
 
     private static func extractPrimaryWorkspacePath(from raw: String) -> String? {

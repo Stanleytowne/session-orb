@@ -3,12 +3,15 @@ import Foundation
 public final class DeepSeekHarnessAdapter: SessionAdapter {
     public let source: SessionSource = .deepseekHarness
     private let dshRoot: String
+    private let sessionsCache = LocalFileCache<AgentSession>()
+    private let archiveCache = LocalFileCache<Set<String>>()
 
     public init(dshRoot: String = NSHomeDirectory() + "/.dsh") {
         self.dshRoot = dshRoot
     }
 
     public func fetchSessions(limit: Int = 15) -> [AgentSession] {
+        guard limit > 0 else { return [] }
         let cacheDir = dshRoot + "/storages/session_projcache/sessions"
         let fm = FileManager.default
         guard let fileURLs = try? fm.contentsOfDirectory(
@@ -32,31 +35,38 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
             .sorted { $0.1 > $1.1 }
 
         var sessions: [AgentSession] = []
+        var retained = Set<String>()
         let now = Date()
 
-        for (url, mtime) in sortedURLs {
+        for (url, _) in sortedURLs {
             if sessions.count >= limit { break }
             let sessionId = url.deletingPathExtension().lastPathComponent
             if archivedIds.contains(sessionId) { continue }
 
-            guard let session = parseSessionFile(url: url, sessionId: sessionId, mtime: mtime, now: now) else {
-                continue
+            guard let stamp = FileStamp(url.path),
+                  var session = sessionsCache.value(at: url.path, stamp: stamp, read: {
+                      parseSessionFile(url: url, sessionId: sessionId, mtime: stamp.modified, now: now)
+                  }) else { continue }
+            retained.insert(url.path)
+            // Recency keeps advancing even when a projection has not changed.
+            if session.status == .done || session.status == .idle {
+                session.status = now.timeIntervalSince(session.updatedAt) < 7200 ? .done : .idle
             }
             sessions.append(session)
         }
-
+        sessionsCache.retain(paths: retained)
         return sessions
     }
 
     private func loadArchivedSessionIds() -> Set<String> {
         let workspacePath = dshRoot + "/storages/workspace.json"
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: workspacePath)),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let global = root["global"] as? [String: Any],
-              let archived = global["archivedSessionIds"] as? [String] else {
-            return []
-        }
-        return Set(archived)
+        guard let stamp = FileStamp(workspacePath) else { return [] }
+        return archiveCache.value(at: workspacePath, stamp: stamp) {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: workspacePath)),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let global = root["global"] as? [String: Any] else { return nil }
+            return Set(global["archivedSessionIds"] as? [String] ?? [])
+        } ?? []
     }
 
     public func parseSessionFile(
@@ -109,7 +119,7 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
         let remoteLabel = hostVal?["label"] as? String ?? hostVal?["host"] as? String
 
         return AgentSession(
-            id: "dsh:\(sessionId)",
+            id: source.sessionID(sessionId),
             rawId: sessionId,
             source: .deepseekHarness,
             title: title,
