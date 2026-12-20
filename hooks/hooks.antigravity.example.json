@@ -1,0 +1,49 @@
+{
+  "session-orb-reporter": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/path/to/session-orb/hooks/antigravity_hook.sh",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/path/to/session-orb/hooks/antigravity_hook.sh",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/session-orb/hooks/antigravity_hook.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/session-orb/hooks/antigravity_hook.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/path/to/session-orb/hooks/antigravity_hook.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}

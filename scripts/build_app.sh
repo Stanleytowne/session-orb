@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_NAME="SessionOrb"
+BUNDLE_ID="${SESSION_ORB_BUNDLE_ID:-dev.sessionorb.app}"
+APP_BUNDLE="$ROOT_DIR/dist/${APP_NAME}.app"
+CONTENTS_DIR="$APP_BUNDLE/Contents"
+MACOS_DIR="$CONTENTS_DIR/MacOS"
+
+echo "==> Building ${APP_NAME} (release)..."
+cd "$ROOT_DIR"
+swift build -c release
+
+BIN_PATH="$(swift build -c release --show-bin-path)/${APP_NAME}"
+if [[ ! -f "$BIN_PATH" ]]; then
+  echo "Error: compiled binary not found at $BIN_PATH" >&2
+  exit 1
+fi
+
+echo "==> Packaging ${APP_BUNDLE}..."
+rm -rf "$APP_BUNDLE"
+mkdir -p "$MACOS_DIR"
+cp "$BIN_PATH" "$MACOS_DIR/${APP_NAME}"
+chmod +x "$MACOS_DIR/${APP_NAME}"
+
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>SessionOrb</string>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>SessionOrb</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+SIGN_IDENTITY="${SESSION_ORB_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep "Apple Development:" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)}"
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  echo "==> Signing with stable identity: $SIGN_IDENTITY"
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+else
+  echo "==> Signing ad-hoc (-)"
+  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
+
+echo "==> Done! App bundle ready at:"
+echo "    $APP_BUNDLE"
