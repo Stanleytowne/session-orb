@@ -404,6 +404,9 @@ public final class FloatingWindowManager: ObservableObject {
         } else {
             isPinned = true
             showPopover()
+            // Explicitly pinning should expose the rows to keyboard and
+            // VoiceOver users. Hover alone must leave keyboard focus alone.
+            popoverPanel?.makeKeyAndOrderFront(nil)
         }
     }
 

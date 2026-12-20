@@ -296,11 +296,10 @@ public final class AXSidebarNavigator {
         while index < queue.count && index < 1500 && Date() < deadline {
             let el = queue[index]
             index += 1
-            let texts = AXElementHelpers.candidateStrings(of: el)
-            if texts.contains(where: {
-                let lower = $0.lowercased()
-                return lower.contains("search conversations") || lower.contains("搜索对话")
-            }), let rect = AXElementHelpers.frame(of: el), rect.minY <= topLimitY, rect.minX <= leftLimitX {
+            if AXElementHelpers.role(of: el) == "AXButton",
+               AXElementHelpers.candidateStrings(of: el).contains(where: {
+                   ["search conversations", "搜索对话", "搜索会话"].contains(normalize($0))
+               }), let rect = AXElementHelpers.frame(of: el), rect.minY <= topLimitY, rect.minX <= leftLimitX {
                 searchButton = el
                 break
             }
@@ -319,14 +318,15 @@ public final class AXSidebarNavigator {
         }
 
         let inputDeadline = Date().addingTimeInterval(0.5)
-        var field: AXUIElement?
+        var field: SearchField?
         while field == nil && Date() < inputDeadline {
             field = findSearchTextField(in: window)
             if field == nil { Thread.sleep(forTimeInterval: 0.05) }
         }
-        // No global keys or pasteboard writes. Only change the target app's focused search field.
-        guard let field, stillCurrent(), AXElementHelpers.belongsToActiveApp(field),
-              AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, query as CFString) == .success else {
+        // Recheck emptiness just before writing. No global keys or pasteboard.
+        guard let field, stillCurrent(), AXElementHelpers.belongsToActiveApp(field.input),
+              AXElementHelpers.string(kAXValueAttribute, of: field.input) == "",
+              AXUIElementSetAttributeValue(field.input, kAXValueAttribute as CFString, query as CFString) == .success else {
             trace.append("searchField=unavailable")
             return false
         }
@@ -334,7 +334,8 @@ public final class AXSidebarNavigator {
         let deadlineForResults = Date().addingTimeInterval(1.1)
         while Date() < deadlineForResults && stillCurrent() && AXElementHelpers.belongsToActiveApp(window) {
             Thread.sleep(forTimeInterval: 0.07)
-            if let result = findSearchResultMatch(in: window, normalizedTarget: normalizedQuery),
+            guard AXElementHelpers.string(kAXValueAttribute, of: field.input) == query else { break }
+            if let result = findSearchResultMatch(in: window, list: field.list, normalizedTarget: normalizedQuery),
                stillCurrent(), AXElementHelpers.activateElement(result) {
                 trace.append("searchResult=matched")
                 return true
@@ -344,7 +345,31 @@ public final class AXSidebarNavigator {
         return false
     }
 
-    private static func findSearchTextField(in window: AXUIElement) -> AXUIElement? {
+    private struct SearchField {
+        let input: AXUIElement
+        let list: AXUIElement?
+    }
+
+    /// Antigravity 2.42 puts AX focus on the selected result. The text input
+    /// is a combo box beside a dedicated conversation filter and result list.
+    private static func conversationResults(near field: AXUIElement) -> AXUIElement? {
+        var parent = AXElementHelpers.parent(of: field)
+        for _ in 0..<3 {
+            guard let group = parent, let items = AXElementHelpers.children(of: group), items.count <= 12 else { break }
+            if items.contains(where: {
+                AXElementHelpers.role(of: $0) == "AXPopUpButton" &&
+                AXElementHelpers.candidateStrings(of: $0).map(normalize).contains(where: {
+                    ["sort and filter conversations", "对话排序和筛选", "排序和筛选对话"].contains($0)
+                })
+            }) {
+                return items.first { ["AXList", "AXListBox"].contains(AXElementHelpers.role(of: $0) ?? "") }
+            }
+            parent = AXElementHelpers.parent(of: group)
+        }
+        return nil
+    }
+
+    private static func findSearchTextField(in window: AXUIElement) -> SearchField? {
         var queue: [AXUIElement] = [window]
         var index = 0
         let deadline = Date().addingTimeInterval(0.10)
@@ -353,17 +378,15 @@ public final class AXSidebarNavigator {
             index += 1
             let role = AXElementHelpers.role(of: el) ?? ""
             if role == (kAXTextFieldRole as String) || role == "AXSearchField" || role == (kAXComboBoxRole as String) {
+                func text(_ key: String) -> String? { AXElementHelpers.string(key, of: el) }
+                let labels = [kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute].compactMap(text)
                 var focusedRef: CFTypeRef?
-                if AXUIElementCopyAttributeValue(el, kAXFocusedAttribute as CFString, &focusedRef) == .success,
-                   let focused = focusedRef as? Bool, focused {
-                    func text(_ key: String) -> String? {
-                        var value: CFTypeRef?
-                        guard AXUIElementCopyAttributeValue(el, key as CFString, &value) == .success else { return nil }
-                        return value as? String
-                    }
-                    let labels = [kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute].compactMap(text)
-                    if canFillSearchField(role: role, subrole: text(kAXSubroleAttribute), labels: labels,
-                                          value: text(kAXValueAttribute)) { return el }
+                AXUIElementCopyAttributeValue(el, kAXFocusedAttribute as CFString, &focusedRef)
+                let list = role == "AXComboBox" ? conversationResults(near: el) : nil
+                if canFillSearchField(role: role, subrole: text(kAXSubroleAttribute), labels: labels,
+                                      value: text(kAXValueAttribute), focused: focusedRef as? Bool == true,
+                                      conversationList: list != nil) {
+                    return SearchField(input: el, list: list)
                 }
             }
             if let kids = AXElementHelpers.children(of: el) {
@@ -375,19 +398,28 @@ public final class AXSidebarNavigator {
 
     /// Activation of the search button may be delayed. A focused text field alone could
     /// still be the prompt composer, or a search the user was already editing.
-    static func canFillSearchField(role: String, subrole: String?, labels: [String], value: String?) -> Bool {
+    static func canFillSearchField(
+        role: String, subrole: String?, labels: [String], value: String?,
+        focused: Bool = true, conversationList: Bool = false
+    ) -> Bool {
         guard value?.isEmpty == true else { return false }
         let names = labels.map(normalize)
         guard AntigravitySidePanel.pickerLabels.isDisjoint(with: names) else { return false }
-        if role == "AXSearchField" || subrole == "AXSearchField" { return true }
-        return names.contains { label in
-            return label.hasPrefix("search") || label.hasPrefix("搜索") || label.hasPrefix("查找对话")
+        if !focused {
+            return role == "AXComboBox" && conversationList && names.contains { name in
+                let prompt = name.trimmingCharacters(in: CharacterSet(charactersIn: ".… "))
+                return ["search for conversations", "search conversations", "搜索对话", "搜索会话"].contains(prompt)
+            }
         }
+        if role == "AXSearchField" || subrole == "AXSearchField" { return true }
+        return names.contains { $0.hasPrefix("search") || $0.hasPrefix("搜索") || $0.hasPrefix("查找对话") }
     }
 
-    private static func findSearchResultMatch(in window: AXUIElement, normalizedTarget: String) -> AXUIElement? {
+    private static func findSearchResultMatch(
+        in window: AXUIElement, list: AXUIElement?, normalizedTarget: String
+    ) -> AXUIElement? {
         guard let winFrame = AXElementHelpers.frame(of: window) else { return nil }
-        var queue: [AXUIElement] = [window]
+        var queue: [AXUIElement] = [list ?? window]
         var index = 0
         let deadline = Date().addingTimeInterval(0.15)
         var fallback: AXUIElement?
@@ -404,7 +436,7 @@ public final class AXSidebarNavigator {
             for txt in AXElementHelpers.candidateStrings(of: el) {
                 if matchesTitle(candidate: txt, target: normalizedTarget),
                    let rect = AXElementHelpers.frame(of: el),
-                   rect.width > 40, rect.height >= 16, rect.height <= 90,
+                   rect.width > (list == nil ? 40 : 0), rect.height >= 12, rect.height <= 90,
                    rect.minY > winFrame.minY + 60 {
                     if normalize(txt) == normalizedTarget { return el }
                     if fallback == nil { fallback = el }

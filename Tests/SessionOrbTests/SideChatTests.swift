@@ -132,6 +132,46 @@ final class SideChatTests: XCTestCase {
         }
     }
 
+    func testConversationPickerMayFocusItsFirstResultInsteadOfItsInput() {
+        func canFill(_ label: String, list: Bool, value: String? = "", role: String = "AXComboBox") -> Bool {
+            AXSidebarNavigator.canFillSearchField(role: role, subrole: nil, labels: [label], value: value,
+                                                  focused: false, conversationList: list)
+        }
+        XCTAssertTrue(canFill("Search for conversations...", list: true))
+        XCTAssertTrue(canFill("搜索对话…", list: true))
+        XCTAssertFalse(canFill("Search for conversations...", list: false))
+        XCTAssertFalse(canFill("Search for conversations...", list: true, value: nil))
+        XCTAssertFalse(canFill("Search for conversations...", list: true, value: "user query"))
+        XCTAssertFalse(canFill("Search for conversations...", list: true, role: "AXTextArea"))
+        XCTAssertFalse(canFill("Search for content to open", list: true))
+        XCTAssertFalse(canFill("Search", list: true))
+    }
+
+    func testClientAddressCanVerifyIDsButCannotProveThePanelIsVisible() throws {
+        let ids = TestFiles()
+        let target = AntigravitySideQuestion(id: ids.thread, title: "Palette", parentId: ids.launch, parentTitle: "Design")
+        func address(_ host: String, _ parent: String, _ side: String) throws -> AntigravitySidePanel.Location? {
+            let url = try XCTUnwrap(URL(string: "http://\(host):8080/c/\(parent)?project=demo&tab=side_question__\(side)"))
+            return AntigravitySidePanel.Location(url)
+        }
+        let route = try XCTUnwrap(address("127.0.0.1", ids.launch, ids.thread))
+        XCTAssertNil(try address("example.com", ids.launch, ids.thread))
+        XCTAssertNil(try address("127.0.0.1", "invalid", ids.thread))
+        let hidden = AntigravitySidePanel(nodes: [], target: target, location: route)
+        XCTAssertTrue(hidden.parentMatches)
+        XCTAssertFalse(hidden.active)
+        let visible = [
+            Node(parent: nil, role: "AXGroup", label: "Side Question header"),
+            Node(parent: 0, role: "AXGroup", label: ""),
+            Node(parent: 1, role: "AXButton", label: "Edit side question title: Palette")
+        ]
+        XCTAssertTrue(AntigravitySidePanel(nodes: visible, target: target, location: route).active)
+        let other = try address("localhost", ids.launch, ids.launch)
+        XCTAssertFalse(AntigravitySidePanel(nodes: visible, target: target, location: other).active)
+        let otherParent = try address("127.0.0.1", ids.thread, ids.thread)
+        XCTAssertFalse(AntigravitySidePanel(nodes: visible, target: target, location: otherParent).parentMatches)
+    }
+
     func testChineseControlsAndWhitespaceMatchTheSameChat() {
         let nodes = [
             Node(parent: nil, role: "AXWindow", label: ""),
@@ -174,5 +214,29 @@ final class SideChatTests: XCTestCase {
         XCTAssertEqual(snapshot(wrapped).historyRow, 11)
         wrapped[6] = Node(parent: 7, role: "AXButton", label: "Side Question")
         XCTAssertNil(snapshot(wrapped).historyRow)
+    }
+
+    func testElectronWrapsTabStripSearchAndRowsInSeparateGroups() {
+        // The native AX tree includes layout groups that UI inspectors fold.
+        let chooser = strip + [
+            Node(parent: 5, role: "AXGroup", label: ""),
+            Node(parent: 7, role: "AXButton", label: "Other"),
+            Node(parent: 7, role: "AXButton", label: "Close Other"),
+            Node(parent: 4, role: "AXGroup", label: ""),
+            Node(parent: 10, role: "AXGroup", label: ""),
+            Node(parent: 10, role: "AXGroup", label: ""),
+            Node(parent: 11, role: "AXTextField", label: "Search for content to open"),
+            Node(parent: 12, role: "AXButton", label: "Side Question"),
+            Node(parent: 12, role: "AXButton", label: "Palette Delete side question: Palette"),
+            Node(parent: 15, role: "AXGroup", label: ""),
+            Node(parent: 16, role: "AXButton", label: "Delete side question: Palette")
+        ]
+        var navigation = SideChatNavigation()
+        XCTAssertEqual(navigation.next(snapshot(chooser), elapsed: 0), .press(.history, 15))
+        var opened = Array(chooser.prefix(5))
+        opened.append(Node(parent: 7, role: "AXButton", label: "Palette"))
+        opened.append(Node(parent: 7, role: "AXGroup", label: ""))
+        opened.append(Node(parent: 11, role: "AXButton", label: "Close Palette"))
+        XCTAssertEqual(snapshot(opened).tab, 10)
     }
 }

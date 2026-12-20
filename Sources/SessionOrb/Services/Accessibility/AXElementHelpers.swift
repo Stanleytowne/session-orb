@@ -4,12 +4,14 @@ import Foundation
 
 /// Low-level, safe helpers for inspecting and interacting with macOS Accessibility (`AXUIElement`) trees.
 enum AXElementHelpers {
+    static func string(_ name: String, of element: AXUIElement) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
     static func role(of element: AXUIElement) -> String? {
-        var ref: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &ref) == .success else {
-            return nil
-        }
-        return ref as? String
+        string(kAXRoleAttribute as String, of: element)
     }
 
     static func children(of element: AXUIElement) -> [AXUIElement]? {
@@ -71,15 +73,8 @@ enum AXElementHelpers {
     }
 
     static func candidateStrings(of element: AXUIElement) -> [String] {
-        var output: [String] = []
-        for attr in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
-            var ref: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, attr as CFString, &ref) == .success,
-               let text = ref as? String, !text.isEmpty {
-                output.append(text)
-            }
-        }
-        return output
+        [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute]
+            .compactMap { string($0, of: element) }.filter { !$0.isEmpty }
     }
 
     struct RowAttributes {

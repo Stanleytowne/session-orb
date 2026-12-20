@@ -94,7 +94,7 @@ open dist/SessionOrb.app
 
 在悬浮球里切换到 **Antigravity**，点击主会话下方缩进的子会话。这里也能找到已从「近期」列表淡出的旧记录。
 
-SessionOrb 会先确认主会话，再查找已打开的标签或概览中的历史条目。右侧面板收起时会尝试展开，标签关闭时会从 **＋ → Side Questions** 中找回。只有核对过当前子会话标题，才会标为已读。遇到同名条目或客户端改版时，可以在 [Antigravity 的 Side Questions 列表](https://antigravity.google/docs/commands/btw/) 里手动选择原对话。
+SessionOrb 会从侧栏或「Search Conversations」里定位主会话，再检查已打开的标签和概览中的历史条目。右侧面板收起时会尝试展开，标签关闭时会从 **＋ → Side Questions** 中找回。确认子会话已显示后才会标为已读。客户端提供会话 ID 时，还会核对 ID。遇到同名条目或客户端改版时，可以在 [Antigravity 的 Side Questions 列表](https://antigravity.google/docs/commands/btw/) 里手动选择原对话。
 
 ## 活动预览与隐私
 

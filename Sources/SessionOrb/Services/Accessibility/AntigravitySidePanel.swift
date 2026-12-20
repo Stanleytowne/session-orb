@@ -3,6 +3,24 @@ import Foundation
 /// A single snapshot of Antigravity's controls. Indices refer only to this
 /// snapshot. No conversation body or search result is a navigation target.
 struct AntigravitySidePanel {
+    /// Read the current address from Electron's AXWebArea. Extract only
+    /// the IDs necessary for verification. Never open or fetch the URL.
+    struct Location {
+        let parent: UUID
+        let side: UUID?
+
+        init?(_ url: URL) {
+            guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let host = parts.host, ["127.0.0.1", "localhost", "[::1]"].contains(host) else { return nil }
+            let path = parts.path.split(separator: "/")
+            guard path.count == 2, path[0] == "c", let parent = UUID(uuidString: String(path[1])) else { return nil }
+            self.parent = parent
+            let prefix = "side_question__"
+            let tab = parts.queryItems?.first { $0.name == "tab" }?.value ?? ""
+            side = tab.hasPrefix(prefix) ? UUID(uuidString: String(tab.dropFirst(prefix.count))) : nil
+        }
+    }
+
     struct Node {
         let parent: Int?
         let role: String
@@ -23,12 +41,11 @@ struct AntigravitySidePanel {
     var showPanel: Int?
     var pickerOpen = false
 
-    init(nodes: [Node], target: AntigravitySideQuestion) {
+    init(nodes: [Node], target: AntigravitySideQuestion, location: Location? = nil) {
         let normalize = AXSidebarNavigator.normalize
         let parentTitle = normalize(target.parentTitle)
         let sideTitle = normalize(target.title)
         let labels = nodes.map { normalize($0.label) }
-        let children = Dictionary(grouping: nodes.indices, by: { nodes[$0].parent })
         func hasAncestor(_ index: Int, named names: [String]) -> Bool {
             var parent = nodes[index].parent
             for _ in 0..<4 {
@@ -69,6 +86,7 @@ struct AntigravitySidePanel {
         var toggles = [Int]()
         var sections = Set<Int>()
         var pickerGroups = Set<Int>()
+        var hasActiveHeader = false
         for i in nodes.indices {
             let node = nodes[i]
             let name = labels[i]
@@ -80,6 +98,7 @@ struct AntigravitySidePanel {
             if hasAncestor(i, named: ["side question header", "side chat header", "子会话标题", "侧边问题标题"]),
                let heading = title(name, after: ["side question:", "edit side question title:", "side chat:",
                                                 "子会话：", "编辑子会话标题：", "侧边问题：", "编辑侧边问题标题："]) {
+                hasActiveHeader = true
                 active = active || matches(i, id: target.id, name: heading, expected: sideTitle)
             }
             if node.inToolbar && node.isButton {
@@ -97,8 +116,20 @@ struct AntigravitySidePanel {
                Self.pickerLabels.contains(name) {
                 pickerOpen = true
                 // Chromium sometimes exposes the section count as AXValue only.
-                // The picker and its history rows are also direct siblings.
-                if let parent = node.parent { pickerGroups.insert(parent) }
+                // The input and the rows may live in adjacent wrapper groups.
+                if let parent = node.parent {
+                    pickerGroups.insert(parent)
+                    if let container = nodes[parent].parent { pickerGroups.insert(container) }
+                }
+            }
+        }
+        if let location {
+            parentIdentified = true
+            parentMatches = UUID(uuidString: target.parentId) == location.parent
+            // The tab parameter survives a collapsed panel. Require proof
+            // that a Side Question is actually on screen as well.
+            if let side = location.side {
+                active = hasActiveHeader && UUID(uuidString: target.id) == side
             }
         }
         if newTabs.count > 1 { ambiguous = true }
@@ -113,12 +144,13 @@ struct AntigravitySidePanel {
             let name = labels[i]
             // A tab lives in the strip beside New Tab and has a sibling Close
             // button. The label alone could equally be text in the transcript.
-            if let plus = newTab, i != plus,
-               nodes[parent].parent == nodes[plus].parent || parent == nodes[plus].parent,
+            if let plus = newTab, i != plus, let strip = nodes[plus].parent,
+               closestParent(i, satisfying: { $0 == strip }) != nil,
                matches(i, id: target.id, name: name, expected: sideTitle),
-               children[parent]?.contains(where: { j in
+               nodes.indices.contains(where: { j in
                    nodes[j].isButton && ["close \(name)", "关闭 \(name)", "关闭\(name)"].contains(labels[j])
-               }) == true {
+                       && closestParent(j, satisfying: { $0 == parent }) != nil
+               }) {
                 tabs.append(i)
             }
             // In Overview and New Tab the outer row's accessible name includes

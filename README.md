@@ -94,7 +94,7 @@ With permission, SessionOrb can also find remote Antigravity sessions in the vis
 
 Choose **Antigravity** in the orb and click the indented chat under its parent. This filter includes older saved Side Questions that no longer appear in **Recent**.
 
-SessionOrb checks the parent conversation, then looks for an open tab or a saved entry in Overview. If the panel is hidden, it can reopen it and use **+ → Side Questions**. It checks the active chat title before marking the row as read. If titles conflict or the UI has changed, use [Antigravity’s Side Questions list](https://antigravity.google/docs/commands/btw/) to choose the original chat.
+SessionOrb finds the parent in the sidebar or through **Search Conversations**. It checks open tabs and Overview, expands the side panel if needed and can recover a closed tab from **+ → Side Questions**. It verifies that the chat is visible and checks the conversation IDs when available before marking the row as read. If titles conflict or the UI has changed, use [Antigravity’s Side Questions list](https://antigravity.google/docs/commands/btw/) to choose the original chat.
 
 ## Activity and privacy
 
