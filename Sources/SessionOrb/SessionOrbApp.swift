@@ -5,6 +5,7 @@ import Combine
 final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var store: SessionStore!
     private var windowManager: FloatingWindowManager!
+    private var setup: SetupWindowController!
     private var statusItem: NSStatusItem!
     private var statusObservation: AnyCancellable?
 
@@ -25,15 +26,27 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
             return
         }
         store = SessionStore()
+        setup = SetupWindowController(store: store)
         windowManager = FloatingWindowManager(
             store: store,
             jumpService: .shared,
+            onSetup: { [weak self] in self?.showSetup() },
             onQuit: { NSApp.terminate(nil) }
         )
 
         setupStatusBarItem()
         store.start()
         windowManager.showOrb()
+        if store.shouldShowSetupOnLaunch { showSetup() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        setup?.show()
+        return false
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        store?.refreshAccessibilityPermission()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -85,9 +98,7 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
         menu.items.last?.state = store.showActivityOnHover ? .on : .off
         add(language[.accessibility], #selector(toggleAccessibility))
         menu.items.last?.state = store.useAccessibility ? .on : .off
-        if store.useAccessibility && !store.accessibilityTrusted {
-            add(language[.grantAccessibility], #selector(requestAccessibility))
-        }
+        add(language[.accessibilitySetup], #selector(showSetup))
         menu.addItem(.separator())
         add(language[.quit], #selector(quitApp), key: "q")
     }
@@ -107,6 +118,7 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
 
     @objc private func toggleAccessibility() {
         store.setAccessibilityEnabled(!store.useAccessibility)
+        if store.useAccessibility && !store.accessibilityTrusted { showSetup() }
     }
 
     @objc private func toggleOrb() {
@@ -122,9 +134,7 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
         store.refreshNow()
     }
 
-    @objc private func requestAccessibility() {
-        AXSidebarNavigator.requestAccessibilityPermission()
-    }
+    @objc private func showSetup() { setup.show() }
 
     @objc private func quitApp() {
         NSApp.terminate(nil)

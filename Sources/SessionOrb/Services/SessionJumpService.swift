@@ -9,7 +9,7 @@ public final class SessionJumpService {
     enum Route: Equatable {
         case link(URL)
         case activate(String)
-        case sidebar(bundle: String, title: String, sideTitle: String?, workspace: String?)
+        case sidebar(bundle: String, title: String, side: AntigravitySideQuestion?, workspace: String?)
         case unavailable
     }
 
@@ -17,11 +17,16 @@ public final class SessionJumpService {
         case openedTarget
         case activatedApp
         case notFound
+        case sideNotFound
         case unavailable
     }
 
     public init(sidebarNavigator: AXSidebarNavigator = .shared) {
         self.sidebarNavigator = sidebarNavigator
+    }
+
+    func cancelPendingJump() {
+        requestID = UUID()
     }
 
     /// Opening a URL only proves Launch Services accepted it. Never issue an
@@ -32,15 +37,16 @@ public final class SessionJumpService {
             return codexDeepLink(threadId: id, hostId: hostId).map(Route.link) ?? .unavailable
         case let .antigravityConversation(_, title, workspace):
             return useAccessibility
-                ? .sidebar(bundle: "com.google.antigravity", title: title, sideTitle: nil, workspace: workspace)
+                ? .sidebar(bundle: "com.google.antigravity", title: title, side: nil, workspace: workspace)
                 : .activate("com.google.antigravity")
-        case let .antigravitySideChat(_, title, _, side, workspace):
+        case let .antigravitySideChat(parentID, title, id, name, workspace):
+            let side = AntigravitySideQuestion(id: id, title: name, parentId: parentID, parentTitle: title)
             return useAccessibility
-                ? .sidebar(bundle: "com.google.antigravity", title: title, sideTitle: side, workspace: workspace)
+                ? .sidebar(bundle: "com.google.antigravity", title: title, side: side, workspace: workspace)
                 : .activate("com.google.antigravity")
         case let .deepseekHarnessSession(_, title, workspace):
             return useAccessibility
-                ? .sidebar(bundle: "com.deepseek.dsh", title: title, sideTitle: nil, workspace: workspace)
+                ? .sidebar(bundle: "com.deepseek.dsh", title: title, side: nil, workspace: workspace)
                 : .activate("com.deepseek.dsh")
         case let .url(raw):
             return URL(string: raw).map(Route.link) ?? .unavailable
@@ -77,12 +83,12 @@ public final class SessionJumpService {
             finish(opened ? .openedTarget : .unavailable)
         case let .activate(bundle):
             activateApp(bundle) { finish($0 == nil ? .unavailable : .activatedApp) }
-        case let .sidebar(bundle, title, sideTitle, workspace):
+        case let .sidebar(bundle, title, side, workspace):
             activateApp(bundle) { [weak self] app in
                 guard let self, self.requestID == id else { return }
                 guard let app else { finish(.unavailable); return }
                 // A translated fallback title is never an addressable sidebar item.
-                guard !title.isEmpty, sideTitle?.isEmpty != true else { finish(.notFound); return }
+                guard !title.isEmpty else { finish(.notFound); return }
                 let pid = app.processIdentifier
                 DispatchQueue.global(qos: .userInitiated).async {
                     let navigator = self.sidebarNavigator
@@ -96,24 +102,22 @@ public final class SessionJumpService {
                     if let workspace, !workspace.isEmpty {
                         self.raiseMatchingWindow(pid: pid, hint: URL(fileURLWithPath: workspace).lastPathComponent)
                     }
-                    var found = navigator.selectConversation(pid: pid, title: title, allowSearchFallback: false)
+                    guard current() else { return }
+                    if let side {
+                        let opened = navigator.selectSideChat(pid: pid, target: side, current: current)
+                        DispatchQueue.main.async { finish(opened ? .openedTarget : .sideNotFound) }
+                        return
+                    }
+                    var found = navigator.selectConversation(
+                        pid: pid, title: title, allowSearchFallback: false, stillCurrent: current
+                    )
                     if !found && current() {
                         Thread.sleep(forTimeInterval: 0.14)
                         if current() {
                             found = navigator.selectConversation(
-                                pid: pid, title: title, allowSearchFallback: bundle == "com.google.antigravity"
+                                pid: pid, title: title, allowSearchFallback: bundle == "com.google.antigravity",
+                                stillCurrent: current
                             )
-                        }
-                    }
-                    if found, let sideTitle, !sideTitle.isEmpty {
-                        found = false
-                        let deadline = Date().addingTimeInterval(1.4)
-                        while Date() < deadline && current() {
-                            Thread.sleep(forTimeInterval: 0.12)
-                            if navigator.selectSideChatInWindow(pid: pid, sideTitle: sideTitle) {
-                                found = true
-                                break
-                            }
                         }
                     }
                     let result: Outcome = found ? .openedTarget : .notFound

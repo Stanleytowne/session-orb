@@ -36,6 +36,7 @@ public final class SessionStore: ObservableObject {
     private static let languageKey = "SessionOrb.language"
     private static let hoverStorageKey = "SessionOrb.showActivityOnHover"
     private static let accessibilityStorageKey = "SessionOrb.useAccessibility"
+    private static let setupDismissedKey = "SessionOrb.didDismissSetup"
     private static let hiddenIdsStorageKey = "SessionOrb.hiddenSessionIds"
     private static let unreadStorageKey = "SessionOrb.unreadSessionTimestamps"
     private static let readStorageKey = "SessionOrb.manuallyReadTimestamps"
@@ -62,6 +63,13 @@ public final class SessionStore: ObservableObject {
         useAccessibility && !accessibilityTrusted && (selectedFilter == .antigravity || selectedFilter == .dsh)
     }
     public var canUseAccessibility: Bool { useAccessibility && accessibilityTrusted }
+    var shouldShowSetupOnLaunch: Bool {
+        useAccessibility && !accessibilityTrusted && !userDefaults.bool(forKey: Self.setupDismissedKey)
+    }
+
+    func dismissSetup() {
+        userDefaults.set(true, forKey: Self.setupDismissedKey)
+    }
     @Published public private(set) var hiddenSessionIds: Set<String> = []
     @Published public var showHiddenSessions: Bool = false
 
@@ -269,6 +277,7 @@ public final class SessionStore: ObservableObject {
 
     public func start() {
         guard timer == nil else { return }
+        refreshAccessibilityPermission()
         let debugEnabled = ProcessInfo.processInfo.environment["SESSION_ORB_DEBUG"] == "1"
         let server = LocalEventServer(
             onEvent: { [weak self] payload in
@@ -337,10 +346,17 @@ public final class SessionStore: ObservableObject {
         useAccessibility = enabled
         userDefaults.set(enabled, forKey: Self.accessibilityStorageKey)
         nextSidebarScan = .distantPast
-        if enabled {
-            refreshSidebarIfNeeded()
-        } else {
-            accessibilityTrusted = false
+        refreshAccessibilityPermission()
+    }
+
+    /// Refresh the switch immediately when returning from System Settings.
+    /// Polling the permission must not trigger a sidebar crawl on every tick.
+    func refreshAccessibilityPermission(check: () -> Bool = AXSidebarNavigator.hasAccessibilityPermission) {
+        let trusted = useAccessibility && check()
+        guard trusted != accessibilityTrusted else { return }
+        accessibilityTrusted = trusted
+        nextSidebarScan = .distantPast
+        if !trusted && !sidebar.sessions.isEmpty {
             sidebar.update(.unavailable, excluding: [])
             publishSessions()
         }
@@ -348,16 +364,9 @@ public final class SessionStore: ObservableObject {
 
     private func refreshSidebarIfNeeded() {
         guard timer != nil, useAccessibility, !sidebarInFlight, Date() >= nextSidebarScan else { return }
+        refreshAccessibilityPermission()
         nextSidebarScan = Date().addingTimeInterval(AntigravitySidebar.interval)
-        let trusted = AXSidebarNavigator.hasAccessibilityPermission()
-        if accessibilityTrusted != trusted { accessibilityTrusted = trusted }
-        guard trusted else {
-            if !sidebar.sessions.isEmpty {
-                sidebar.update(.unavailable, excluding: [])
-                publishSessions()
-            }
-            return
-        }
+        guard canUseAccessibility else { return }
         sidebarInFlight = true
         sidebarQueue.async { [weak self] in
             let result = AntigravitySidebar.scan()
@@ -371,6 +380,15 @@ public final class SessionStore: ObservableObject {
         }
     }
 
+    private static func recentGroup(_ session: AgentSession, now: Date) -> AgentSession {
+        guard session.source == .antigravity, !session.sideChats.isEmpty else { return session }
+        var recent = session
+        recent.sideChats.removeAll {
+            !$0.status.isActive && $0.status != .unread && now.timeIntervalSince($0.updatedAt) > fallbackRecentWindow
+        }
+        return recent
+    }
+
     /// Keeps only active sessions (waiting/running/error) plus recently used sessions
     /// within the last 24h (falling back to up to 4 within 72h if very quiet), capped cleanly.
     public static func selectRelevantSessions(
@@ -379,7 +397,7 @@ public final class SessionStore: ObservableObject {
         maxCount: Int = SessionStore.defaultMaxSessions,
         recentWindow: TimeInterval = SessionStore.defaultRecentWindow
     ) -> [AgentSession] {
-        let sorted = all.sorted(by: AgentSession.sortOrder)
+        let sorted = all.map { recentGroup($0, now: now) }.sorted(by: AgentSession.sortOrder)
         let priority = sorted.filter { $0.effectiveStatus.needsAttention }
         let rest = sorted.filter { !$0.effectiveStatus.needsAttention }
 
@@ -411,10 +429,18 @@ public final class SessionStore: ObservableObject {
         var pool = showHiddenSessions ? allSessions : applyHiddenFilter(to: allSessions)
         if let source = selectedFilter.source { pool = pool.filter { $0.source == source } }
         if selectedFilter == .active {
-            return pool.filter { $0.effectiveStatus.isActive }.sorted(by: AgentSession.sortOrder)
+            let now = Date()
+            return pool.filter { $0.effectiveStatus.isActive }.map { Self.recentGroup($0, now: now) }
+                .sorted(by: AgentSession.sortOrder)
         }
         if showHiddenSessions { return pool.sorted(by: AgentSession.sortOrder) }
-        return Self.selectRelevantSessions(pool)
+        let recent = Self.selectRelevantSessions(pool)
+        if selectedFilter == .antigravity {
+            // Keep saved Side Questions discoverable without filling up Recent.
+            let recentIDs = Set(recent.map(\.id))
+            return pool.filter { recentIDs.contains($0.id) || !$0.sideChats.isEmpty }
+        }
+        return recent
     }
 
     private var flattenedVisibleSessions: [AgentSession] {

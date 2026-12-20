@@ -98,7 +98,9 @@ public final class AXSidebarNavigator {
         pid: pid_t,
         title: String,
         sidebarMaxWidth: CGFloat = 430,
-        allowSearchFallback: Bool = true
+        allowSearchFallback: Bool = true,
+        within window: AXUIElement? = nil,
+        stillCurrent: () -> Bool = { true }
     ) -> Bool {
         var trace: [String] = ["pid=\(pid)", "trusted=\(AXIsProcessTrusted())"]
         defer { recordTrace(trace) }
@@ -114,9 +116,10 @@ public final class AXSidebarNavigator {
         let (manual, enhanced) = AXElementHelpers.enableElectronAccessibility(for: appElement)
         trace.append("enableAX: manual=\(manual.rawValue) enhanced=\(enhanced.rawValue)")
 
-        let windows = AXElementHelpers.orderedWindows(for: appElement)
+        let windows = window.map { [$0] } ?? AXElementHelpers.orderedWindows(for: appElement)
         trace.append("windows=\(windows.count)")
 
+        let scoped = window != nil
         for (wIdx, window) in windows.enumerated() {
             guard let winFrame = AXElementHelpers.frame(of: window), winFrame.width > 100 else { continue }
             let sidebarRightEdge = winFrame.minX + min(sidebarMaxWidth, winFrame.width * 0.45)
@@ -125,10 +128,12 @@ public final class AXSidebarNavigator {
             let (matched, visited) = Self.findSidebarMatch(
                 in: window,
                 normalizedTarget: normalizedTarget,
-                sidebarRightEdge: sidebarRightEdge
+                sidebarRightEdge: sidebarRightEdge,
+                requireLink: scoped
             )
             trace.append("win[\(wIdx)] visited=\(visited) matched=\(matched != nil)")
             if let matched {
+                guard stillCurrent() else { return false }
                 let ok = AXElementHelpers.activateElement(matched)
                 trace.append("activate=\(ok)")
                 if ok { return true }
@@ -137,7 +142,7 @@ public final class AXSidebarNavigator {
 
         if allowSearchFallback,
            let firstWindow = windows.first(where: { (AXElementHelpers.frame(of: $0)?.width ?? 0) > 300 }) {
-            let searchOK = Self.openViaSearchButton(in: firstWindow, query: title, trace: &trace)
+            let searchOK = Self.openViaSearchButton(in: firstWindow, query: title, trace: &trace, stillCurrent: stillCurrent)
             trace.append("searchFallback=\(searchOK)")
             return searchOK
         }
@@ -145,49 +150,57 @@ public final class AXSidebarNavigator {
         return false
     }
 
-    /// Searches the main/right canvas for a side-chat tab or pill matching `sideTitle` and activates it.
-    @discardableResult
-    public func selectSideChatInWindow(pid: pid_t, sideTitle: String) -> Bool {
-        guard AXIsProcessTrusted() else { return false }
-        let normalizedTarget = Self.normalize(sideTitle)
-        guard !normalizedTarget.isEmpty else { return false }
+    /// The parent may already be active with its sidebar collapsed. Confirm
+    /// its breadcrumb before touching any side tabs, even after a sidebar press.
+    func selectSideChat(pid: pid_t, target: AntigravitySideQuestion, current: () -> Bool) -> Bool {
+        guard current(), AXIsProcessTrusted(), !Self.normalize(target.parentTitle).isEmpty,
+              !target.id.isEmpty, let reader = AXSideChatReader(pid: pid) else { return false }
+        var trace = ["sideChat"]
+        defer { recordTrace(trace) }
 
-        let appElement = AXUIElementCreateApplication(pid)
-        _ = AXElementHelpers.enableElectronAccessibility(for: appElement)
-
-        let windows = AXElementHelpers.orderedWindows(for: appElement)
-        guard let window = windows.first(where: { (AXElementHelpers.frame(of: $0)?.width ?? 0) > 300 }),
-              let winFrame = AXElementHelpers.frame(of: window) else {
-            return false
+        var sample = reader.read(target)
+        if !sample.panel.parentMatches {
+            guard current(), reader.isCurrent else { return false }
+            let selected = selectConversation(pid: pid, title: target.parentTitle, within: reader.window,
+                                              stillCurrent: { current() && reader.isCurrent })
+            trace.append("selectParent=\(selected)")
+            guard current(), reader.isCurrent else { return false }
+            if selected { Thread.sleep(forTimeInterval: 0.18) }
+            sample = reader.read(target)
+            if !selected && !sample.panel.parentMatches { return false }
         }
-
-        let mainMinX = winFrame.minX + 240
-        var queue: [AXUIElement] = [window]
-        var index = 0
-        let deadline = Date().addingTimeInterval(0.30)
-        var bestMatch: AXUIElement?
-
-        while index < queue.count && index < 5000 && Date() < deadline {
-            let el = queue[index]
-            index += 1
-
-            for txt in AXElementHelpers.candidateStrings(of: el) {
-                if Self.matchesTitle(candidate: txt, target: normalizedTarget),
-                   let rect = AXElementHelpers.frame(of: el),
-                   rect.width > 0, rect.height > 0, rect.height <= 80, rect.midX >= mainMinX {
-                    if Self.normalize(txt) == normalizedTarget {
-                        return AXElementHelpers.activateElement(el)
-                    }
-                    if bestMatch == nil { bestMatch = el }
+        var navigation = SideChatNavigation()
+        let start = ProcessInfo.processInfo.systemUptime
+        while current(), reader.isCurrent {
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            if elapsed >= 3.2 { break }
+            let panel = sample.panel
+            switch navigation.next(panel, elapsed: elapsed) {
+            case .opened:
+                trace.append("header=verified")
+                return true
+            case .press(let control, let index):
+                guard current(), reader.isCurrent else { return false }
+                if sample.press(index) {
+                    trace.append("press=\(control.rawValue)")
+                } else {
+                    trace.append("pressFailed=\(control.rawValue)")
+                    // Stale tabs can disappear between the read and AXPress.
+                    // The saved row is still available through New Tab.
+                    if control != .tab { return false }
                 }
+            case .stop:
+                trace.append("ambiguousOrChanged")
+                return false
+            case .wait:
+                break
             }
-
-            if let kids = AXElementHelpers.children(of: el) {
-                queue.append(contentsOf: kids)
-            }
+            Thread.sleep(forTimeInterval: 0.09)
+            guard current(), reader.isCurrent else { return false }
+            sample = reader.read(target)
         }
-
-        return bestMatch.map { AXElementHelpers.activateElement($0) } ?? false
+        trace.append("parent=\(sample.panel.parentMatches) picker=\(sample.panel.pickerOpen)")
+        return false
     }
 
     // MARK: - Title Matching
@@ -222,7 +235,8 @@ public final class AXSidebarNavigator {
     private static func findSidebarMatch(
         in root: AXUIElement,
         normalizedTarget: String,
-        sidebarRightEdge: CGFloat
+        sidebarRightEdge: CGFloat,
+        requireLink: Bool
     ) -> (AXUIElement?, Int) {
         var queue: [AXUIElement] = [root]
         var index = 0
@@ -244,6 +258,15 @@ public final class AXSidebarNavigator {
                    rect.width > 0, rect.height >= 18, rect.midX <= sidebarRightEdge {
                     let role = AXElementHelpers.role(of: el) ?? ""
                     if role == "AXHeading" { continue }
+                    if requireLink {
+                        // Antigravity exposes each parent as a link with one
+                        // text label and a separate group of row actions.
+                        guard normalize(txt) == normalizedTarget else { continue }
+                        if role == "AXLink" { return (el, index) }
+                        if role == "AXStaticText", let link = AXElementHelpers.parent(of: el),
+                           AXElementHelpers.role(of: link) == "AXLink" { return (link, index) }
+                        continue
+                    }
                     if normalize(txt) == normalizedTarget && (role == "AXLink" || role == (kAXButtonRole as String)) {
                         return (el, index)
                     }
@@ -258,7 +281,9 @@ public final class AXSidebarNavigator {
         return (fallbackMatch, index)
     }
 
-    private static func openViaSearchButton(in window: AXUIElement, query: String, trace: inout [String]) -> Bool {
+    private static func openViaSearchButton(
+        in window: AXUIElement, query: String, trace: inout [String], stillCurrent: () -> Bool
+    ) -> Bool {
         guard let winFrame = AXElementHelpers.frame(of: window) else { return false }
         let topLimitY = winFrame.minY + 120
         let leftLimitX = winFrame.minX + 420
@@ -288,7 +313,7 @@ public final class AXSidebarNavigator {
             trace.append("searchBtn=not_found")
             return false
         }
-        guard AXElementHelpers.activateElement(searchButton) else {
+        guard stillCurrent(), AXElementHelpers.activateElement(searchButton) else {
             trace.append("searchBtn=press_failed")
             return false
         }
@@ -300,17 +325,17 @@ public final class AXSidebarNavigator {
             if field == nil { Thread.sleep(forTimeInterval: 0.05) }
         }
         // No global keys or pasteboard writes. Only change the target app's focused search field.
-        guard let field, AXElementHelpers.belongsToActiveApp(field),
+        guard let field, stillCurrent(), AXElementHelpers.belongsToActiveApp(field),
               AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, query as CFString) == .success else {
             trace.append("searchField=unavailable")
             return false
         }
         let normalizedQuery = normalize(query)
         let deadlineForResults = Date().addingTimeInterval(1.1)
-        while Date() < deadlineForResults && AXElementHelpers.belongsToActiveApp(window) {
+        while Date() < deadlineForResults && stillCurrent() && AXElementHelpers.belongsToActiveApp(window) {
             Thread.sleep(forTimeInterval: 0.07)
             if let result = findSearchResultMatch(in: window, normalizedTarget: normalizedQuery),
-               AXElementHelpers.activateElement(result) {
+               stillCurrent(), AXElementHelpers.activateElement(result) {
                 trace.append("searchResult=matched")
                 return true
             }
@@ -352,9 +377,10 @@ public final class AXSidebarNavigator {
     /// still be the prompt composer, or a search the user was already editing.
     static func canFillSearchField(role: String, subrole: String?, labels: [String], value: String?) -> Bool {
         guard value?.isEmpty == true else { return false }
+        let names = labels.map(normalize)
+        guard AntigravitySidePanel.pickerLabels.isDisjoint(with: names) else { return false }
         if role == "AXSearchField" || subrole == "AXSearchField" { return true }
-        return labels.contains {
-            let label = normalize($0)
+        return names.contains { label in
             return label.hasPrefix("search") || label.hasPrefix("搜索") || label.hasPrefix("查找对话")
         }
     }

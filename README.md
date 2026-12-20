@@ -67,7 +67,20 @@ open dist/SessionOrb.app
 
 ## Clients and permissions
 
-All three clients support local session lists and activity previews **without Accessibility permission**. You can turn off **Use Accessibility** in the `…` menu.
+**Accessibility is optional.** On first launch, choose **Request Access** to enable direct navigation in Antigravity and DSH, or **Set Up Later** to start with local sessions, activity previews and Codex links.
+
+<details>
+<summary>See the setup window and permission steps</summary>
+
+<p align="center">
+  <img src="docs/setup-en.png" width="414" alt="SessionOrb setup in English showing what Accessibility enables and the options to request access or set up later.">
+</p>
+
+1. Choose **Request Access**. In **System Settings → Privacy & Security → Accessibility**, turn on **SessionOrb**. The setup window checks the permission automatically.
+2. To revisit this window, choose **Set Up Accessibility…** in the menu bar or the `…` menu. You can also reopen the running app from Applications.
+3. Turn off **Use Accessibility** to stop sidebar scans and direct navigation in Antigravity and DSH. SessionOrb remembers this choice.
+
+</details>
 
 | Client | What SessionOrb reads | When you click a session |
 | --- | --- | --- |
@@ -75,7 +88,13 @@ All three clients support local session lists and activity previews **without Ac
 | **Antigravity** | Local session summaries, side chat annotations, transcripts and optional hook events | With Accessibility, tries to locate the conversation or side chat. Otherwise opens the app. |
 | **DeepSeek Harness (DSH)** | Local JSON projections and, when `zstd` is available, compressed v4 logs | With Accessibility, tries to select the sidebar entry. Otherwise opens the app. |
 
-For Antigravity remote sessions missing from the local database, SessionOrb can check the visible sidebar. Enable **Use Accessibility** and choose **Grant Accessibility Access…** to grant access. Duplicate titles, collapsed projects or client UI changes can limit navigation.
+With permission, SessionOrb can also find remote Antigravity sessions in the visible sidebar.
+
+### Reopen a closed Side Chat
+
+Choose **Antigravity** in the orb and click the indented chat under its parent. This filter includes older saved Side Questions that no longer appear in **Recent**.
+
+SessionOrb checks the parent conversation, then looks for an open tab or a saved entry in Overview. If the panel is hidden, it can reopen it and use **+ → Side Questions**. It checks the active chat title before marking the row as read. If titles conflict or the UI has changed, use [Antigravity’s Side Questions list](https://antigravity.google/docs/commands/btw/) to choose the original chat.
 
 ## Activity and privacy
 

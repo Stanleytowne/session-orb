@@ -67,7 +67,32 @@ public struct OrbText: Equatable, Sendable {
     static let more = OrbText("更多操作", "More Actions")
     static let preview = OrbText("悬停预览最近活动", "Preview Activity on Hover")
     static let accessibility = OrbText("使用辅助功能", "Use Accessibility")
-    static let grantAccessibility = OrbText("授权辅助功能…", "Grant Accessibility Access…")
+    static let accessibilitySetup = OrbText("设置辅助功能…", "Set Up Accessibility…")
+    static let welcome = OrbText("欢迎使用 SessionOrb", "Welcome to SessionOrb")
+    static let welcomeHint = OrbText("把指针移到悬浮球上查看进度，点选会话继续工作。", "Hover over the orb for updates. Click a session to return to it.")
+    static let accessTitle = OrbText("辅助功能", "Accessibility")
+    static let accessInfo = OrbText(
+        "直接跳转到 Antigravity 和 DSH 的指定会话，并从 Antigravity 侧栏识别远程会话。",
+        "Jump to conversations in Antigravity and DSH, and find remote sessions in the Antigravity sidebar."
+    )
+    static let localFeatures = OrbText(
+        "无需授权也能查看本地进度、预览活动和跳转到 Codex。",
+        "Local status, activity previews and Codex links work without access."
+    )
+    static let accessPath = OrbText("系统设置 → 隐私与安全性 → 辅助功能", "System Settings → Privacy & Security → Accessibility")
+    static let accessInstruction = OrbText(
+        "打开 SessionOrb 旁的开关，授权状态会自动更新。",
+        "Turn on SessionOrb. This window updates automatically."
+    )
+    static let accessGranted = OrbText("已授权", "Granted")
+    static let accessControl = OrbText("可随时在「…」菜单中关闭「使用辅助功能」。", "You can turn off Use Accessibility in the … menu at any time.")
+    static let accessPending = OrbText("待授权", "Not granted")
+    static let accessOff = OrbText("已停用", "Off")
+    static let accessEnable = OrbText("启用辅助功能", "Enable Accessibility")
+    static let accessRequest = OrbText("申请辅助功能权限", "Request Access")
+    static let accessSettings = OrbText("打开系统设置", "Open System Settings")
+    static let setupLater = OrbText("稍后设置", "Set Up Later")
+    static let setupDone = OrbText("开始使用", "Get Started")
     static let quit = OrbText("退出 SessionOrb", "Quit SessionOrb")
     static let restoreAll = OrbText("恢复全部已隐藏会话", "Restore All Hidden Sessions")
     static func showHidden(_ count: Int) -> OrbText {
@@ -94,6 +119,7 @@ public struct OrbText: Equatable, Sendable {
     static let locateDSH = OrbText("授权后可在 DSH 中定位到指定会话", "Open specific sessions in DSH")
     static let grant = OrbText("去授权", "Grant Access")
     static let activated = OrbText("已打开应用，定位会话需辅助功能", "App opened. Grant access to jump.")
+    static let sideNotFound = OrbText("请在侧栏 ＋ 中查看子会话", "Check + for Side Questions")
     static let notFound = OrbText("未找到对应会话，已保留原状态", "Session not found")
     static let unavailable = OrbText("未找到可打开此会话的应用", "No compatible app found")
 

@@ -13,6 +13,7 @@ public final class AntigravityAdapter: SessionAdapter {
     private let configDir: String
     private let projects = LocalFileCache<(String, String)>()
     private let annotations = LocalFileCache<Annotation>()
+    private let sideTranscripts = LocalFileCache<SideTranscript>()
 
     private struct Annotation {
         let archived: Bool
@@ -33,24 +34,31 @@ public final class AntigravityAdapter: SessionAdapter {
     public func fetchSessions(limit: Int = 15) -> [AgentSession] {
         guard limit > 0 else { return [] }
         let projectNames = loadProjectNames()
-        let local = fetchLocalSessions(limit: limit, projectNames: projectNames)
-        let rows = attachSideChats(to: local).sorted(by: AgentSession.sortOrder)
+        var removed = Set<String>()
+        let local = fetchLocalSessions(limit: limit, projectNames: projectNames, removed: &removed)
+        let rows = attachSideChats(to: local, removed: removed).sorted(by: AgentSession.sortOrder)
         func withTranscript(_ session: AgentSession) -> AgentSession {
             var item = session
             let id = session.rawId
             if !id.contains("/"), !id.isEmpty, id != ".", id != ".." {
-                let path = baseDir + "/brain/\(id)/.system_generated/logs/transcript.jsonl"
+                let path = transcriptPathForSession(id)
                 item.activitySource = .antigravity(URL(fileURLWithPath: path))
             }
             item.sideChats = session.sideChats.map(withTranscript)
             return item
         }
-        return rows.prefix(max(limit, rows.filter { $0.effectiveStatus.needsAttention }.count)).map(withTranscript)
+        let count = max(limit, rows.filter { $0.effectiveStatus.needsAttention }.count)
+        return rows.enumerated().compactMap { index, row in
+            index < count || !row.sideChats.isEmpty ? withTranscript(row) : nil
+        }
     }
 
-    private func fetchLocalSessions(limit: Int, projectNames: [String: String]) -> [AgentSession] {
+    private func fetchLocalSessions(limit: Int, projectNames: [String: String], removed: inout Set<String>) -> [AgentSession] {
         let dbPath = baseDir + "/conversation_summaries.db"
         guard let reader = SQLiteReader(path: dbPath) else { return [] }
+        reader.query("SELECT conversation_id FROM conversation_summaries WHERE killed != 0") { stmt in
+            if let id = SQLiteReader.string(stmt, 0) { removed.insert(id) }
+        }
 
         // Check active child conversations so a parent with a running subagent isn't falsely marked idle
         var activeChildStatusByParent: [String: SessionStatus] = [:]
@@ -131,7 +139,9 @@ public final class AntigravityAdapter: SessionAdapter {
                 isRemote: false,
                 remoteHostLabel: nil,
                 updatedAt: updatedAt,
-                jumpTarget: .antigravityConversation(id: id, title: title, workspacePath: workspacePath)
+                jumpTarget: .antigravityConversation(
+                    id: id, title: rawTitle.isEmpty ? title : rawTitle, workspacePath: workspacePath
+                )
             ))
         }
 
@@ -140,7 +150,7 @@ public final class AntigravityAdapter: SessionAdapter {
 
     /// Discovers Antigravity side chats ("by the way" / `side_question_cascade_ids`) from annotations/*.pbtxt,
     /// inspects their live transcript.jsonl + conversation WAL, and nests them underneath their parent session.
-    private func attachSideChats(to parentSessions: [AgentSession]) -> [AgentSession] {
+    private func attachSideChats(to parentSessions: [AgentSession], removed: Set<String>) -> [AgentSession] {
         let annotationsDir = baseDir + "/annotations"
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
@@ -151,6 +161,7 @@ public final class AntigravityAdapter: SessionAdapter {
             return parentSessions
         }
 
+        var transcriptPaths = Set<String>()
         var parentsById = Dictionary(uniqueKeysWithValues: parentSessions.map { ($0.rawId, $0) })
         let now = Date()
 
@@ -158,6 +169,7 @@ public final class AntigravityAdapter: SessionAdapter {
         // Unchanged files reuse just their parsed fields, never the entire transcript.
         for url in urls where url.pathExtension == "pbtxt" {
             let parentId = url.deletingPathExtension().lastPathComponent
+            guard !removed.contains(parentId) else { continue }
             guard let stamp = FileStamp(url.path),
                   let annotation = annotations.value(at: url.path, stamp: stamp, read: {
                       guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
@@ -177,21 +189,32 @@ public final class AntigravityAdapter: SessionAdapter {
                 parentsById[parentId]?.canInferUnread = false
             }
             let mtime = stamp.modified
-            let parsedSideChats = annotation.sides
-            var activeOrRecentSideChats: [AgentSession] = []
+            let parsedSideChats = annotation.sides.filter { !removed.contains($0.id) }
+            guard !parsedSideChats.isEmpty else { continue }
+            let titles = Dictionary(grouping: parsedSideChats) { AXSidebarNavigator.normalize($0.title) }
+            // A closed Side Question still belongs to its parent. The recent
+            // filter, not the adapter, decides whether to hide an old idle row.
+            var sideChats: [AgentSession] = []
+            let existingParent = parentsById[parentId]
+            let resolvedParentTitle: String
+            if case let .antigravityConversation(_, title, _) = existingParent?.jumpTarget, !title.isEmpty {
+                resolvedParentTitle = title
+            } else {
+                resolvedParentTitle = parsedSideChats.first?.parentTitle ?? ""
+            }
 
             for side in parsedSideChats {
-                let (status, detail, updatedAt) = inspectSideChatLiveState(sideId: side.id, fallbackDate: mtime, now: now)
-                // Only surface side chats that are active or recently touched (within 72h)
-                if !status.isActive && now.timeIntervalSince(updatedAt) > 72 * 3600 {
-                    continue
-                }
-
-                let existingParent = parentsById[parentId]
-                let resolvedParentTitle = existingParent?.title ?? side.parentTitle
+                let path = transcriptPathForSession(side.id)
+                transcriptPaths.insert(path)
+                let (status, detail, updatedAt) = inspectSideChatLiveState(
+                    sideId: side.id, transcriptPath: path, fallbackDate: mtime, now: now
+                )
                 let sideTitle = AgentSession.cleanTitle(side.title, fallback: "")
+                // With duplicate titles even a single open tab could be the
+                // wrong chat. Only an exposed ID may address it automatically.
+                let uniqueTitle = titles[AXSidebarNavigator.normalize(side.title)]?.count == 1
 
-                activeOrRecentSideChats.append(AgentSession(
+                sideChats.append(AgentSession(
                     id: "antigravity:side:\(side.id)",
                     rawId: side.id,
                     source: .antigravity,
@@ -207,24 +230,23 @@ public final class AntigravityAdapter: SessionAdapter {
                         parentId: parentId,
                         parentTitle: resolvedParentTitle,
                         sideId: side.id,
-                        sideTitle: sideTitle,
+                        sideTitle: uniqueTitle ? side.title : "",
                         workspacePath: existingParent?.workspace
                     ),
                     parentSessionId: "antigravity:\(parentId)"
                 ))
             }
 
-            guard !activeOrRecentSideChats.isEmpty else { continue }
-            activeOrRecentSideChats.sort(by: AgentSession.sortOrder)
+            guard !sideChats.isEmpty else { continue }
+            sideChats.sort(by: AgentSession.sortOrder)
 
             if var parent = parentsById[parentId] {
-                parent.sideChats = activeOrRecentSideChats
+                parent.sideChats = sideChats
                 parentsById[parentId] = parent
             } else if let firstSide = parsedSideChats.first {
-                // Parent was older than the local query limit, but has a recently active side chat:
-                // create a lightweight parent entry so the side chat nests cleanly underneath it.
+                // Preserve the parent of a saved side chat beyond the recent SQLite query.
                 let parentTitle = AgentSession.cleanTitle(firstSide.parentTitle, fallback: "")
-                let newestSideDate = activeOrRecentSideChats.map(\.updatedAt).max() ?? mtime
+                let newestSideDate = sideChats.map(\.updatedAt).max() ?? mtime
                 parentsById[parentId] = AgentSession(
                     id: "antigravity:\(parentId)",
                     rawId: parentId,
@@ -237,24 +259,29 @@ public final class AntigravityAdapter: SessionAdapter {
                     isRemote: false,
                     remoteHostLabel: nil,
                     updatedAt: newestSideDate,
-                    jumpTarget: .antigravityConversation(id: parentId, title: parentTitle, workspacePath: nil),
-                    sideChats: activeOrRecentSideChats
+                    jumpTarget: .antigravityConversation(id: parentId, title: firstSide.parentTitle, workspacePath: nil),
+                    sideChats: sideChats
                 )
             }
         }
 
         annotations.retain(paths: Set(urls.map(\.path)))
+        sideTranscripts.retain(paths: transcriptPaths)
         // Some versions also index a side question as an independent top-level row.
         let nested = Set(parentsById.values.flatMap { $0.sideChats.map(\.rawId) })
         return parentsById.values.filter { !nested.contains($0.rawId) }
     }
 
+    private func transcriptPathForSession(_ id: String) -> String {
+        baseDir + "/brain/\(id)/.system_generated/logs/transcript.jsonl"
+    }
+
     private func inspectSideChatLiveState(
         sideId: String,
+        transcriptPath: String,
         fallbackDate: Date,
         now: Date
     ) -> (SessionStatus, OrbText?, Date) {
-        let transcriptPath = baseDir + "/brain/\(sideId)/.system_generated/logs/transcript.jsonl"
         let walPath = baseDir + "/conversations/\(sideId).db-wal"
 
         let transcript = FileStamp(transcriptPath)
@@ -264,18 +291,13 @@ public final class AntigravityAdapter: SessionAdapter {
         // Never trust conversations/<id>.db mtime — Antigravity periodically checkpoints/vacuums
         // old SQLite files, which would falsely stamp weeks-old side chats as "just now".
         // Always prefer the real `created_at` timestamp from the last JSONL step in transcript.jsonl.
-        var lastStepDate: Date? = nil
-        var inferredFromTranscript: (SessionStatus, OrbText?)? = nil
-        if let tailText = transcript?.tail(of: transcriptPath) {
-            lastStepDate = Self.extractLastTranscriptTimestamp(tailText: tailText)
-            let effectiveDate = lastStepDate ?? transcriptMtime ?? .distantPast
-            inferredFromTranscript = Self.inferTranscriptStatus(
-                tailText: tailText,
-                fileAge: now.timeIntervalSince(effectiveDate)
-            )
+        let information = transcript.flatMap { stamp in
+            sideTranscripts.value(at: transcriptPath, stamp: stamp) {
+                stamp.tail(of: transcriptPath).map(SideTranscript.init)
+            }
         }
-
-        let realUpdatedAt = lastStepDate ?? transcriptMtime ?? fallbackDate
+        let realUpdatedAt = information?.date ?? transcriptMtime ?? fallbackDate
+        let inferredFromTranscript = information?.status(age: now.timeIntervalSince(realUpdatedAt))
 
         // Only treat a recent WAL write (< 12s) as live execution if the transcript itself was
         // also active recently (< 5 min), ignoring background DB maintenance on ancient chats.
@@ -299,34 +321,75 @@ public final class AntigravityAdapter: SessionAdapter {
         return (age < 7200 ? .done : .idle, nil, realUpdatedAt)
     }
 
-    public static func extractLastTranscriptTimestamp(tailText: String) -> Date? {
-        let lines = tailText.split(separator: "\n").suffix(12).reversed()
-        for line in lines {
-            guard let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let createdAt = obj["created_at"] as? String,
-                  let parsed = parseTimestamp(createdAt) else {
-                continue
+    /// Store only a timestamp and a signal. Unchanged history files are
+    /// not reopened on each refresh, but running / waiting states still age.
+    private struct SideTranscript {
+        enum Signal { case approval, question, running, failed, input, tool, response, output }
+        var date: Date?
+        var signal: Signal?
+
+        init(_ tail: String) {
+            for line in tail.split(separator: "\n").suffix(12).reversed() {
+                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+                    continue
+                }
+                if signal == nil { signal = Self.classify(obj) }
+                if let timestamp = obj["created_at"] as? String, let parsed = AntigravityAdapter.parseTimestamp(timestamp) {
+                    date = parsed
+                    break
+                }
             }
-            return parsed
         }
-        return nil
+
+        private static func classify(_ step: [String: Any]) -> Signal {
+            let status = (step["status"] as? String ?? "").uppercased()
+            let source = (step["source"] as? String ?? "").uppercased()
+            let type = (step["type"] as? String ?? "").uppercased()
+            let tools = step["tool_calls"] as? [[String: Any]] ?? []
+            if status.contains("WAITING") || status.contains("APPROVAL") || status.contains("PENDING_USER") {
+                return .approval
+            }
+            if tools.contains(where: { ($0["name"] as? String)?.lowercased() == "ask_question" }) { return .question }
+            if status.contains("RUNNING") || status.contains("IN_PROGRESS") || status.contains("GENERATING") { return .running }
+            if status.contains("ERROR") || status.contains("FAILED") { return .failed }
+            if source.contains("USER") || type == "USER_INPUT" { return .input }
+            if type == "PLANNER_RESPONSE" { return tools.isEmpty ? .response : .tool }
+            return .output
+        }
+
+        func status(age: TimeInterval) -> (SessionStatus, OrbText?)? {
+            guard let signal else { return nil }
+            switch signal {
+            case .approval: return age < 7200 ? (.waitingApproval, .waitApproval) : (.idle, nil)
+            case .question where age < 1800: return (.waitingApproval, .waitAnswer)
+            case .running: return age < 600 ? (.running, .sideRunning) : (.idle, nil)
+            case .failed: return (.error, .failed)
+            case .input where age < 180: return (.running, .sideThinking)
+            case .tool where age < 180: return (.running, .sideUsingTool)
+            case .output where age < 90: return (.running, .sideThinking)
+            default: return (age < 7200 ? .done : .idle, nil)
+            }
+        }
+    }
+
+    public static func extractLastTranscriptTimestamp(tailText: String) -> Date? {
+        SideTranscript(tailText).date
     }
 
     public static func parseSideQuestions(fromPbtxt content: String, parentId: String) -> [AntigravitySideQuestion] {
         // Extract parent title
-        var parentTitle = "Antigravity"
-        if let match = firstRegexMatch(in: content, pattern: #"(?:^|\s)title:"((?:\\.|[^"\\])*)""#) {
+        var parentTitle = ""
+        if let match = firstRegexMatch(in: content, pattern: #"(?:^|\s)title:\s*"((?:\\.|[^"\\])*)""#) {
             parentTitle = unescapePbtxtString(match)
         }
 
         // Extract all side_question_cascade_ids
-        let ids = allRegexMatches(in: content, pattern: #"side_question_cascade_ids:"([^"]+)""#)
+        let ids = allRegexMatches(in: content, pattern: #"side_question_cascade_ids:\s*"([^"]+)""#)
         guard !ids.isEmpty else { return [] }
 
         // Extract side_question_titles:{key:"..." value:"..."}
         var titlesById: [String: String] = [:]
-        let titlePattern = #"side_question_titles:\{\s*key:"([^"]+)"\s+value:"((?:\\.|[^"\\])*)"\s*\}"#
+        let titlePattern = #"side_question_titles\s*:?\s*\{\s*key:\s*"([^"]+)"\s+value:\s*"((?:\\.|[^"\\])*)"\s*\}"#
         if let regex = try? NSRegularExpression(pattern: titlePattern) {
             let ns = content as NSString
             let matches = regex.matches(in: content, range: NSRange(location: 0, length: ns.length))
@@ -339,8 +402,9 @@ public final class AntigravityAdapter: SessionAdapter {
 
         var seen: Set<String> = []
         var items: [AntigravitySideQuestion] = []
-        for id in ids where !seen.contains(id) && id != parentId && !id.contains("/") && id != ".." && id != "." {
-            seen.insert(id)
+        for id in ids {
+            guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, id != parentId,
+                  !id.contains("/"), id != "..", id != ".", seen.insert(id).inserted else { continue }
             items.append(AntigravitySideQuestion(
                 id: id,
                 title: titlesById[id] ?? "",
@@ -352,49 +416,7 @@ public final class AntigravityAdapter: SessionAdapter {
     }
 
     public static func inferTranscriptStatus(tailText: String, fileAge: TimeInterval) -> (SessionStatus, OrbText?)? {
-        let lines = tailText.split(separator: "\n").suffix(12).reversed()
-        for line in lines {
-            guard let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                continue
-            }
-            let statusStr = (obj["status"] as? String ?? "").uppercased()
-            let sourceStr = (obj["source"] as? String ?? "").uppercased()
-            let typeStr = (obj["type"] as? String ?? "").uppercased()
-            let toolCalls = obj["tool_calls"] as? [[String: Any]] ?? []
-            let toolNames = toolCalls.compactMap { ($0["name"] as? String)?.lowercased() }
-
-            if statusStr.contains("WAITING") || statusStr.contains("APPROVAL") || statusStr.contains("PENDING_USER") {
-                return fileAge < 7200 ? (.waitingApproval, .waitApproval) : (.idle, nil)
-            }
-            if toolNames.contains("ask_question") && fileAge < 1800 {
-                return (.waitingApproval, .waitAnswer)
-            }
-            if statusStr.contains("RUNNING") || statusStr.contains("IN_PROGRESS") || statusStr.contains("GENERATING") {
-                return fileAge < 600 ? (.running, .sideRunning) : (.idle, nil)
-            }
-            if statusStr.contains("ERROR") || statusStr.contains("FAILED") {
-                return (.error, .failed)
-            }
-
-            // Last recorded step is DONE: determine whether the turn actually finished or is mid-loop
-            if (sourceStr.contains("USER") || typeStr == "USER_INPUT") && fileAge < 180 {
-                return (.running, .sideThinking)
-            }
-            if typeStr == "PLANNER_RESPONSE" {
-                if !toolCalls.isEmpty && fileAge < 180 {
-                    return (.running, .sideUsingTool)
-                }
-                // Text-only final model response with status DONE -> turn finished
-                return (fileAge < 7200 ? .done : .idle, nil)
-            }
-            // Tool output step completed; model is likely generating next step if very recent
-            if fileAge < 90 {
-                return (.running, .sideThinking)
-            }
-            return (fileAge < 7200 ? .done : .idle, nil)
-        }
-        return nil
+        SideTranscript(tailText).status(age: fileAge)
     }
 
     private static func firstRegexMatch(in text: String, pattern: String) -> String? {

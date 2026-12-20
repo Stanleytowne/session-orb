@@ -67,7 +67,20 @@ open dist/SessionOrb.app
 
 ## 客户端与权限
 
-三种客户端的**本地会话列表和活动预览都无需辅助功能权限**。可以在 `…` 菜单中关闭 **使用辅助功能**。
+**辅助功能权限可选。** 首次启动时，选择「申请辅助功能权限」即可设置 Antigravity 和 DSH 的会话跳转。选择「稍后设置」也能查看本地会话、预览活动和跳转到 Codex。
+
+<details>
+<summary>查看首次启动界面与授权步骤</summary>
+
+<p align="center">
+  <img src="docs/setup-zh.png" width="414" alt="SessionOrb 中文引导页，说明辅助功能的用途，可选择申请权限或稍后设置。">
+</p>
+
+1. 点击「申请辅助功能权限」，在「系统设置 → 隐私与安全性 → 辅助功能」中打开 SessionOrb 旁的开关。引导页会自动更新授权状态。
+2. 需要重新设置时，从菜单栏或悬浮球的 `…` 菜单选择「设置辅助功能…」。也可以在「应用程序」中再次打开运行中的 SessionOrb。
+3. 关闭「使用辅助功能」后，SessionOrb 会停用侧栏扫描以及 Antigravity 和 DSH 的精准跳转。重启后保留此选择。
+
+</details>
 
 | 客户端 | 读取的内容 | 点击会话后 |
 | --- | --- | --- |
@@ -75,7 +88,13 @@ open dist/SessionOrb.app
 | **Antigravity** | 本地会话摘要、子会话标注、对话记录及可选的 Hook 事件 | 有辅助功能权限时尝试定位到对应的会话或子会话，未授权时打开应用。 |
 | **DeepSeek Harness（DSH）** | 本地 JSON 摘要，安装 `zstd` 后可读取 v4 压缩日志 | 有辅助功能权限时尝试选中侧栏里的会话，未授权时打开应用。 |
 
-如果 Antigravity 的本地数据库缺少远程会话，SessionOrb 可以从已打开的侧栏补充。需要时打开 **使用辅助功能**，再点 **授权辅助功能…**。标题重复、项目折叠或客户端界面改版可能影响定位。
+授权后，如果 Antigravity 的本地数据库缺少远程会话，SessionOrb 还可以从已打开的侧栏补充。
+
+### 重新打开已关闭的 Side Chat
+
+在悬浮球里切换到 **Antigravity**，点击主会话下方缩进的子会话。这里也能找到已从「近期」列表淡出的旧记录。
+
+SessionOrb 会先确认主会话，再查找已打开的标签或概览中的历史条目。右侧面板收起时会尝试展开，标签关闭时会从 **＋ → Side Questions** 中找回。只有核对过当前子会话标题，才会标为已读。遇到同名条目或客户端改版时，可以在 [Antigravity 的 Side Questions 列表](https://antigravity.google/docs/commands/btw/) 里手动选择原对话。
 
 ## 活动预览与隐私
 

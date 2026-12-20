@@ -116,12 +116,14 @@ final class ClientAdapterTests: XCTestCase {
         let dsh = JumpTarget.deepseekHarnessSession(id: "dsh", title: "Mock", workspacePath: nil)
         XCTAssertEqual(SessionJumpService.route(for: dsh, useAccessibility: false), .activate("com.deepseek.dsh"))
         XCTAssertEqual(SessionJumpService.route(for: dsh, useAccessibility: true),
-                       .sidebar(bundle: "com.deepseek.dsh", title: "Mock", sideTitle: nil, workspace: nil))
+                       .sidebar(bundle: "com.deepseek.dsh", title: "Mock", side: nil, workspace: nil))
         let side = JumpTarget.antigravitySideChat(parentId: "p", parentTitle: "Parent", sideId: "s",
                                                    sideTitle: "Child", workspacePath: "/tmp/mock")
         XCTAssertEqual(SessionJumpService.route(for: side, useAccessibility: false), .activate("com.google.antigravity"))
         XCTAssertEqual(SessionJumpService.route(for: side, useAccessibility: true),
-                       .sidebar(bundle: "com.google.antigravity", title: "Parent", sideTitle: "Child", workspace: "/tmp/mock"))
+                       .sidebar(bundle: "com.google.antigravity", title: "Parent",
+                                side: AntigravitySideQuestion(id: "s", title: "Child", parentId: "p", parentTitle: "Parent"),
+                                workspace: "/tmp/mock"))
         XCTAssertFalse(AXSidebarNavigator.matchesTitle(candidate: "Release 12", target: "Release 123"))
         XCTAssertNil(SessionJumpService.codexDeepLink(threadId: "../other", hostId: nil))
     }

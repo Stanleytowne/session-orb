@@ -117,6 +117,7 @@ public final class FloatingWindowManager: ObservableObject {
     private let store: SessionStore
     private let jumpService: SessionJumpService
     private let activityPreview = ActivityPreviewController()
+    private let onSetup: () -> Void
     private let onQuit: () -> Void
 
     private var orbPanel: FloatingPanel!
@@ -151,10 +152,12 @@ public final class FloatingWindowManager: ObservableObject {
     public init(
         store: SessionStore,
         jumpService: SessionJumpService = .shared,
+        onSetup: @escaping () -> Void = AXSidebarNavigator.requestAccessibilityPermission,
         onQuit: @escaping () -> Void
     ) {
         self.store = store
         self.jumpService = jumpService
+        self.onSetup = onSetup
         self.onQuit = onQuit
         setupOrbPanel()
         clampOrbToScreen()
@@ -214,6 +217,9 @@ public final class FloatingWindowManager: ObservableObject {
         store.$showActivityOnHover.dropFirst().filter { !$0 }
             .sink { [weak self] _ in self?.activityPreview.dismiss() }
             .store(in: &cancellables)
+        store.$useAccessibility.dropFirst().filter { !$0 }
+            .sink { [weak self] _ in self?.jumpService.cancelPendingJump() }
+            .store(in: &cancellables)
         store.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -267,7 +273,7 @@ public final class FloatingWindowManager: ObservableObject {
         panel.hidesOnDeactivate = false
 
         panel.onDismiss = { [weak self] in self?.dismiss() }
-        let hosting = OrbInteractiveHostingView(rootView: OrbView(store: store, isHoveredOrPinned: false))
+        let hosting = OrbInteractiveHostingView(rootView: makeOrbView())
         hosting.frame = NSRect(origin: .zero, size: orbSize)
 
         hosting.onHoverChanged = { [weak self] hovered in
@@ -313,6 +319,9 @@ public final class FloatingWindowManager: ObservableObject {
                         self.store.markAsRead(session)
                     case .activatedApp:
                         self.store.showNotice(.activated)
+                    case .sideNotFound:
+                        self.store.showNotice(.sideNotFound)
+                        return
                     case .notFound:
                         self.store.showNotice(.notFound)
                         return
@@ -326,6 +335,7 @@ public final class FloatingWindowManager: ObservableObject {
             onResetPosition: { [weak self] in
                 self?.resetOrbPosition()
             },
+            onSetup: onSetup,
             onQuit: onQuit,
             onActivityHover: { [weak self] session, inside in
                 guard let self, self.isPopoverVisible else { return }
@@ -402,11 +412,16 @@ public final class FloatingWindowManager: ObservableObject {
         hidePopover(immediate: false)
     }
 
-    private func updateOrbAppearance() {
-        orbHostingView.rootView = OrbView(
+    private func makeOrbView() -> OrbView {
+        OrbView(
             store: store,
-            isHoveredOrPinned: isOrbHovered || isPinned || isPopoverVisible
+            isHoveredOrPinned: isOrbHovered || isPinned || isPopoverVisible,
+            onToggle: { [weak self] in self?.handleOrbClick() }
         )
+    }
+
+    private func updateOrbAppearance() {
+        orbHostingView.rootView = makeOrbView()
     }
 
     private func moveOrb(dx: CGFloat, dy: CGFloat) {

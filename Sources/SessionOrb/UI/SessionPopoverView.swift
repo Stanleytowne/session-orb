@@ -6,6 +6,7 @@ public struct SessionPopoverView: View {
     let panelHeight: CGFloat
     let onSelectSession: (AgentSession) -> Void
     let onResetPosition: () -> Void
+    let onSetup: () -> Void
     let onQuit: () -> Void
     let onActivityHover: (AgentSession, Bool) -> Void
 
@@ -25,6 +26,7 @@ public struct SessionPopoverView: View {
         panelHeight: CGFloat,
         onSelectSession: @escaping (AgentSession) -> Void,
         onResetPosition: @escaping () -> Void,
+        onSetup: @escaping () -> Void = AXSidebarNavigator.requestAccessibilityPermission,
         onQuit: @escaping () -> Void,
         onActivityHover: @escaping (AgentSession, Bool) -> Void = { _, _ in }
     ) {
@@ -33,6 +35,7 @@ public struct SessionPopoverView: View {
         self.panelHeight = panelHeight
         self.onSelectSession = onSelectSession
         self.onResetPosition = onResetPosition
+        self.onSetup = onSetup
         self.onQuit = onQuit
         self.onActivityHover = onActivityHover
     }
@@ -100,10 +103,11 @@ public struct SessionPopoverView: View {
                 .pickerStyle(.inline)
             }
             Toggle(language[.preview], isOn: $store.showActivityOnHover)
-            Toggle(language[.accessibility], isOn: Binding(get: { store.useAccessibility }, set: store.setAccessibilityEnabled))
-            if store.useAccessibility && !store.accessibilityTrusted {
-                Button(language[.grantAccessibility]) { AXSidebarNavigator.requestAccessibilityPermission() }
-            }
+            Toggle(language[.accessibility], isOn: Binding(get: { store.useAccessibility }, set: { enabled in
+                store.setAccessibilityEnabled(enabled)
+                if enabled && !store.accessibilityTrusted { onSetup() }
+            }))
+            Button(language[.accessibilitySetup], action: onSetup)
             Button(language[.resetPosition], action: onResetPosition)
             Divider()
             Button(language[.quit], action: onQuit)
@@ -157,9 +161,7 @@ public struct SessionPopoverView: View {
     }
 
     private var permissionHint: some View {
-        Button {
-            AXSidebarNavigator.requestAccessibilityPermission()
-        } label: {
+        Button(action: onSetup) {
             HStack(spacing: 5) {
                 Image(systemName: "accessibility")
                 Text(store.selectedFilter == .antigravity ? language[.seeRemote] : language[.locateDSH])

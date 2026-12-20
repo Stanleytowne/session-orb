@@ -16,14 +16,16 @@ extension SessionStatus {
 public struct OrbView: View {
     @ObservedObject var store: SessionStore
     let isHoveredOrPinned: Bool
+    var onToggle: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public static let orbDiameter: CGFloat = 36
     public static let canvasSize: CGFloat = 68
 
-    public init(store: SessionStore, isHoveredOrPinned: Bool) {
+    public init(store: SessionStore, isHoveredOrPinned: Bool, onToggle: @escaping () -> Void = {}) {
         self.store = store
         self.isHoveredOrPinned = isHoveredOrPinned
+        self.onToggle = onToggle
     }
 
     private var count: Int {
@@ -68,6 +70,8 @@ public struct OrbView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("SessionOrb" + store.language.separator + store.activeSummaryText)
         .accessibilityHint(store.language[.orbHint])
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { onToggle() }
     }
 }
 
