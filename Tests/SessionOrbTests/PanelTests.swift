@@ -1,8 +1,36 @@
-import Foundation
+import AppKit
 import XCTest
 @testable import SessionOrb
 
 final class PanelTests: XCTestCase {
+    @MainActor
+    func testOffscreenPreviewReusesOneWindowAndClearsItsContents() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SESSION_ORB_LIVE_TESTS"] == "1")
+        let app = NSApplication.shared
+        try XCTSkipUnless(!NSScreen.screens.isEmpty)
+        _ = app.setActivationPolicy(.accessory)
+        let preview = ActivityPreviewController()
+        let screen = CGRect(x: -7000, y: 3000, width: 1440, height: 900)
+        let orb = CGRect(x: -5700, y: 3450, width: 36, height: 36)
+        let parent = FloatingGeometry.popoverFrame(near: orb, height: 460, in: screen)
+        let row = AgentSession(id: "preview", rawId: "preview", source: .codex, title: "Mock",
+                               status: .running, updatedAt: Date(), jumpTarget: .url("test://preview"))
+        var first: NSPanel?
+        for i in 0..<20 {
+            let steps = [ActivityStep(.progress, "Step \(i)")]
+            let window = preview.present(row, activity: .init(origin: .transcript, steps: steps),
+                                         anchor: orb.midY, parent: parent, orb: orb, screen: screen)
+            if let first { XCTAssertTrue(window === first) } else { first = window }
+            XCTAssertTrue(window.ignoresMouseEvents)
+            XCTAssertFalse(window.canBecomeKey)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertNotNil(window.contentView)
+            preview.dismiss()
+            XCTAssertFalse(window.isVisible)
+            XCTAssertNil(window.contentView)
+        }
+    }
+
     func testAnchoredResizeAndBridgeOnBothDisplays() {
         for x: CGFloat in [-1440,0] {
             let screen = CGRect(x: x, y: 42, width: 1440, height: 840)

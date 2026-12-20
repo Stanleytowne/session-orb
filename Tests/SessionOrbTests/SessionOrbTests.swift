@@ -127,6 +127,16 @@ final class SessionOrbTests: XCTestCase {
         XCTAssertFalse(sessions.isEmpty, "CodexAdapter should query top-level and side-chat threads cleanly")
     }
 
+    func testLiveDeepSeekProjectionAndActivityIfPresent() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SESSION_ORB_LIVE_TESTS"] == "1")
+        let path = NSHomeDirectory() + "/.dsh/storages/session_projcache/sessions"
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: path))
+        let sessions = DeepSeekHarnessAdapter().fetchSessions(limit: 5)
+        try XCTSkipUnless(!sessions.isEmpty, "No unarchived DSH sessions")
+        XCTAssertTrue(sessions.allSatisfy { $0.activitySource != nil && $0.source == .deepseekHarness })
+        XCTAssertEqual(Set(sessions.map(\.id)).count, sessions.count)
+    }
+
     func testSidebarTitleMatchingHandlesExactAndTruncatedTitles() {
         XCTAssertTrue(AXSidebarNavigator.matchesTitle(
             candidate: "API Gateway Refactor",

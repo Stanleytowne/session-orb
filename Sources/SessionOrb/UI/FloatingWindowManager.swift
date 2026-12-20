@@ -134,7 +134,7 @@ public final class FloatingWindowManager: ObservableObject {
     @Published public private(set) var isPinned = false {
         didSet {
             guard oldValue != isPinned else { return }
-            popoverHostingView.rootView = makePopoverView(height: currentPopoverHeight)
+            popoverHostingView?.rootView = makePopoverView(height: currentPopoverHeight)
             updateOrbAppearance()
             if isPinned { cancelScheduledClose() } else { scheduleClosePopover() }
         }
@@ -157,7 +157,6 @@ public final class FloatingWindowManager: ObservableObject {
         self.jumpService = jumpService
         self.onQuit = onQuit
         setupOrbPanel()
-        setupPopoverPanel()
         clampOrbToScreen()
         observeStoreChanges()
     }
@@ -429,6 +428,9 @@ public final class FloatingWindowManager: ObservableObject {
     private func showPopover() {
         cancelScheduledClose()
         guard isOrbVisible, !isPopoverVisible else { return }
+        // Keep only the orb alive until the first interaction. The list, icons
+        // and scroll view don't need to subscribe to live updates at launch.
+        if popoverPanel == nil { setupPopoverPanel() }
         store.refreshNow()
         updatePopoverHeightIfNeeded()
         repositionPopover()

@@ -90,19 +90,14 @@ final class ActivityPreviewController {
         hover.stop()
         panel?.orderOut(nil)
         panel?.contentView = nil
-        panel = nil
     }
 
-    private func present(_ item: AgentSession, activity: SessionActivity, anchor: CGFloat,
-                         parent: CGRect, orb: CGRect, screen: CGRect) {
-        let layout = Self.placement(parent: parent, orb: orb, screen: screen)
-        let content = ActivityPreviewView(session: item, activity: activity, width: layout.width)
-        let hosting = NSHostingView(rootView: content)
-        let size = NSSize(width: layout.width, height: ceil(hosting.fittingSize.height))
-        let y = min(max(anchor - size.height / 2, screen.minY + 8), screen.maxY - size.height - 8)
-        let frame = NSRect(origin: NSPoint(x: round(layout.x), y: round(y)), size: size)
-        let window = panel ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                                      backing: .buffered, defer: false)
+    // Reuse the empty window between rows. AppKit may retain newly created
+    // panels well past orderOut, especially if their fade-in was interrupted.
+    private func previewPanel(frame: NSRect) -> NSPanel {
+        if let panel { return panel }
+        let window = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
         window.level = .floating
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -110,6 +105,20 @@ final class ActivityPreviewController {
         window.hidesOnDeactivate = false
         window.ignoresMouseEvents = true
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel = window
+        return window
+    }
+
+    @discardableResult
+    func present(_ item: AgentSession, activity: SessionActivity, anchor: CGFloat,
+                 parent: CGRect, orb: CGRect, screen: CGRect) -> NSPanel {
+        let layout = Self.placement(parent: parent, orb: orb, screen: screen)
+        let content = ActivityPreviewView(session: item, activity: activity, width: layout.width)
+        let hosting = NSHostingView(rootView: content)
+        let size = NSSize(width: layout.width, height: ceil(hosting.fittingSize.height))
+        let y = min(max(anchor - size.height / 2, screen.minY + 8), screen.maxY - size.height - 8)
+        let frame = NSRect(origin: NSPoint(x: round(layout.x), y: round(y)), size: size)
+        let window = previewPanel(frame: frame)
         hosting.frame = NSRect(origin: .zero, size: size)
         hosting.wantsLayer = true
         hosting.layer?.cornerCurve = .continuous
@@ -117,8 +126,7 @@ final class ActivityPreviewController {
         hosting.layer?.masksToBounds = true
         window.contentView = hosting
         window.setFrame(frame, display: true)
-        if panel == nil {
-            panel = window
+        if !window.isVisible {
             window.alphaValue = 0
             window.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { context in
@@ -126,6 +134,7 @@ final class ActivityPreviewController {
                 window.animator().alphaValue = 1
             }
         }
+        return window
     }
 
     static func placement(parent: CGRect, orb: CGRect, screen: CGRect) -> (x: CGFloat, width: CGFloat) {
