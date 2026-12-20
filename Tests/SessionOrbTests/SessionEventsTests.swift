@@ -75,8 +75,8 @@ final class SessionEventsTests: XCTestCase {
 
     func testTitleAndElapsedTime() {
         XCTAssertEqual(AgentSession.cleanTitle("## C# issue #24", fallback: ""), "C# issue #24")
-        XCTAssertEqual(row("test").relativeTime(at: now.addingTimeInterval(59)), "刚刚")
-        XCTAssertEqual(row("test").relativeTime(at: now.addingTimeInterval(60)), "1分钟前")
+        XCTAssertEqual(row("test").relativeTime(at: now.addingTimeInterval(59), in: .chinese), "刚刚")
+        XCTAssertEqual(row("test").relativeTime(at: now.addingTimeInterval(60), in: .chinese), "1分钟前")
     }
 
     func testReturningToAnOlderDoneRowDoesNotCreateABadgeAfterHookExpiry() {

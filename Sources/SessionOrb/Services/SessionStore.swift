@@ -3,13 +3,21 @@ import Combine
 import Foundation
 
 public enum SessionFilter: String, CaseIterable, Identifiable {
-    case all = "近期"
-    case active = "进行中"
+    case all
+    case active
     case codex = "Codex"
     case antigravity = "Antigravity"
     case dsh = "DSH"
 
     public var id: String { rawValue }
+
+    func title(in language: AppLanguage) -> String {
+        switch self {
+        case .all: return language[.recent]
+        case .active: return language[.active]
+        default: return rawValue
+        }
+    }
 
     public var source: SessionSource? {
         switch self {
@@ -25,6 +33,7 @@ public final class SessionStore: ObservableObject {
     public static let defaultMaxSessions = 8
     public static let defaultRecentWindow: TimeInterval = 24 * 3600
     public static let fallbackRecentWindow: TimeInterval = 72 * 3600
+    private static let languageKey = "SessionOrb.language"
     private static let hoverStorageKey = "SessionOrb.showActivityOnHover"
     private static let accessibilityStorageKey = "SessionOrb.useAccessibility"
     private static let hiddenIdsStorageKey = "SessionOrb.hiddenSessionIds"
@@ -34,7 +43,15 @@ public final class SessionStore: ObservableObject {
     @Published public private(set) var allSessions: [AgentSession] = []
     @Published public private(set) var sessions: [AgentSession] = []
     @Published public var selectedFilter: SessionFilter = .all
-    @Published private(set) var notice: String?
+    @Published private(set) var notice: OrbText?
+    @Published var languageChoice: LanguageChoice {
+        didSet {
+            userDefaults.set(languageChoice.rawValue, forKey: Self.languageKey)
+            language = languageChoice.resolved()
+        }
+    }
+    @Published private(set) var language: AppLanguage
+    private var localeObservation: AnyCancellable?
     @Published public private(set) var hasLoaded = false
     @Published public private(set) var accessibilityTrusted = false
     @Published public private(set) var useAccessibility: Bool
@@ -77,15 +94,24 @@ public final class SessionStore: ObservableObject {
             (dshAdapter, 10)
         ]
         self.userDefaults = userDefaults
+        let choice = LanguageChoice(rawValue: userDefaults.string(forKey: Self.languageKey) ?? "") ?? .system
+        self.languageChoice = choice
+        self.language = choice.resolved()
         self.showActivityOnHover = userDefaults.object(forKey: Self.hoverStorageKey) as? Bool ?? true
         self.useAccessibility = userDefaults.object(forKey: Self.accessibilityStorageKey) as? Bool ?? true
         let saved = userDefaults.stringArray(forKey: Self.hiddenIdsStorageKey) ?? []
         self.hiddenSessionIds = Set(saved)
         self.trackedUnreadTimestamps = userDefaults.dictionary(forKey: Self.unreadStorageKey) as? [String: TimeInterval] ?? [:]
         self.manuallyReadTimestamps = userDefaults.dictionary(forKey: Self.readStorageKey) as? [String: TimeInterval] ?? [:]
+        localeObservation = NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.languageChoice == .system else { return }
+                self.language = self.languageChoice.resolved()
+            }
     }
 
-    func showNotice(_ text: String) {
+    func showNotice(_ text: OrbText) {
         notice = text
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             if self?.notice == text { self?.notice = nil }
@@ -404,9 +430,9 @@ public final class SessionStore: ObservableObject {
                 "subtitle": s.subtitle ?? "",
                 "status": s.status.rawValue,
                 "isRemote": s.isRemote,
-                "relativeTime": s.relativeTimeText,
+                "relativeTime": s.relativeTime(at: Date(), in: language),
                 "sideChats": s.sideChats.map { c in
-                    ["id": c.id, "title": c.title, "status": c.status.rawValue, "relativeTime": c.relativeTimeText]
+                    ["id": c.id, "title": c.title, "status": c.status.rawValue, "relativeTime": c.relativeTime(at: Date(), in: language)]
                 }
             ]
         }
@@ -446,13 +472,13 @@ public final class SessionStore: ObservableObject {
     }
 
     public var activeSummaryText: String {
-        var parts: [String] = []
-        if waitingCount > 0 { parts.append("\(waitingCount) 待确认") }
-        if runningCount > 0 { parts.append("\(runningCount) 运行中") }
-        if unreadCount > 0 { parts.append("\(unreadCount) 待查收") }
+        let counts: [(Int, OrbText)] = [(waitingCount, .waiting), (runningCount, .running), (unreadCount, .unread)]
+        let parts = counts.compactMap { count, label in
+            count > 0 ? "\(count) \(language[label].lowercased())" : nil
+        }
         if parts.isEmpty {
-            if !hasLoaded { return "正在读取…" }
-            return sessions.isEmpty ? "" : "近期 \(sessions.count) 项"
+            if !hasLoaded { return language[.reading] }
+            return sessions.isEmpty ? "" : language[.recentCount(sessions.count)]
         }
         return parts.joined(separator: " · ")
     }

@@ -45,10 +45,13 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
         let symbol = NSImage(systemSymbolName: "circle.circle.fill", accessibilityDescription: "SessionOrb")
         symbol?.isTemplate = true
         statusItem.button?.image = symbol
-        statusObservation = store.$sessions.receive(on: DispatchQueue.main).sink { [weak self] _ in
-            guard let self else { return }
-            self.statusItem.button?.toolTip = "SessionOrb  " + self.store.activeSummaryText
-        }
+        statusObservation = store.$sessions
+            .combineLatest(store.$language, store.$hasLoaded)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.statusItem.button?.toolTip = "SessionOrb  " + self.store.activeSummaryText
+            }
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -56,25 +59,42 @@ final class SessionOrbAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelega
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        let language = store.language
         func add(_ name: String, _ action: Selector, key: String = "") {
             let item = NSMenuItem(title: name, action: action, keyEquivalent: key)
             item.target = self
             menu.addItem(item)
         }
-        add(windowManager.isOrbVisible ? "隐藏悬浮球" : "显示悬浮球", #selector(toggleOrb))
-        add("重置悬浮球位置", #selector(resetPosition))
-        add("刷新会话", #selector(refreshSessions), key: "r")
-        if store.unreadCount > 0 { add("全部标为已读（\(store.unreadCount)）", #selector(markRead)) }
+        add(language[windowManager.isOrbVisible ? .hideOrb : .showOrb], #selector(toggleOrb))
+        add(language[.resetPosition], #selector(resetPosition))
+        add(language[.refresh], #selector(refreshSessions), key: "r")
+        if store.unreadCount > 0 { add(language[.markAllRead(store.unreadCount)], #selector(markRead)) }
         menu.addItem(.separator())
-        add("悬停预览最近活动", #selector(togglePreview))
+        let languages = NSMenuItem(title: language[.language], action: nil, keyEquivalent: "")
+        let choices = NSMenu()
+        for choice in LanguageChoice.allCases {
+            let item = NSMenuItem(title: choice.name(in: language), action: #selector(selectLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.rawValue
+            item.state = choice == store.languageChoice ? .on : .off
+            choices.addItem(item)
+        }
+        languages.submenu = choices
+        menu.addItem(languages)
+        add(language[.preview], #selector(togglePreview))
         menu.items.last?.state = store.showActivityOnHover ? .on : .off
-        add("使用辅助功能", #selector(toggleAccessibility))
+        add(language[.accessibility], #selector(toggleAccessibility))
         menu.items.last?.state = store.useAccessibility ? .on : .off
         if store.useAccessibility && !store.accessibilityTrusted {
-            add("授权辅助功能…", #selector(requestAccessibility))
+            add(language[.grantAccessibility], #selector(requestAccessibility))
         }
         menu.addItem(.separator())
-        add("退出 SessionOrb", #selector(quitApp), key: "q")
+        add(language[.quit], #selector(quitApp), key: "q")
+    }
+
+    @objc private func selectLanguage(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let choice = LanguageChoice(rawValue: id) else { return }
+        store.languageChoice = choice
     }
 
     @objc private func markRead() {

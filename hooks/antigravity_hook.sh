@@ -26,33 +26,12 @@ if not cwd and isinstance(data.get("workspacePaths"), list) and data["workspaceP
     cwd = data["workspacePaths"][0]
 
 title = data.get("conversationTitle") or ""
+# Describe the event structurally so the app can localize its own labels.
 status = "running"
-detail = None
-
-if event == "SessionStart":
-    status = "running"
-    detail = "新会话启动"
-elif event == "PreInvocation":
-    status = "running"
-    detail = "思考中"
-elif event == "PreToolUse":
-    if tool_name == "ask_question":
-        status = "waiting_approval"
-        detail = "等待你的回答"
-    else:
-        status = "running"
-        detail = f"执行 {tool_name}" if tool_name else "执行工具中"
-elif event == "PostToolUse":
-    status = "running"
-    detail = "处理结果中"
+if event == "PreToolUse" and tool_name == "ask_question":
+    status = "waiting_approval"
 elif event == "Stop":
-    reason = data.get("terminationReason") or ""
-    if reason == "ERROR":
-        status = "error"
-        detail = "执行出错"
-    else:
-        status = "done"
-        detail = "已完成"
+    status = "error" if data.get("terminationReason") == "ERROR" else "done"
 
 body = json.dumps({
     "source": "antigravity",
@@ -60,7 +39,8 @@ body = json.dumps({
     "title": title[:80] if title else None,
     "workspace": cwd or None,
     "status": status,
-    "detail": detail,
+    "hookEvent": event,
+    "toolName": tool_name[:80] if event == "PreToolUse" and isinstance(tool_name, str) else None,
     "timestamp": time.time(),
 }).encode("utf-8")
 

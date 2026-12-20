@@ -99,7 +99,7 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
         let snapshotTitle = ((rows["titleSnapshot"] as? [String: Any])?["val"] as? [String: Any])?["title"] as? String
         let title = AgentSession.cleanTitle(
             titleVal ?? snapshotTitle ?? "",
-            fallback: workspaceName?.isEmpty == false ? workspaceName! : "DSH 会话"
+            fallback: workspaceName ?? ""
         )
 
         // Timestamp extraction
@@ -123,7 +123,7 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
             rawId: sessionId,
             source: .deepseekHarness,
             title: title,
-            subtitle: workspaceName == "default-workspace" ? "默认工作区" : workspaceName,
+            subtitle: workspaceName,
             workspace: cwd,
             status: status,
             detail: detail,
@@ -140,30 +140,30 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
         rows: [String: Any],
         updatedAt: Date,
         now: Date
-    ) -> (SessionStatus, String?) {
+    ) -> (SessionStatus, OrbText?) {
         // 1. Active user questions (highest priority)
         if let qRow = rows["userQuestions"] as? [String: Any],
            let qVal = qRow["val"] as? [String: Any],
            let questions = qVal["questions"] as? [String: Any],
            let active = questions["active"] as? [Any],
            !active.isEmpty {
-            return (.waitingApproval, "等待你的回答")
+            return (.waitingApproval, .waitAnswer)
         }
 
         // 2. Pending tool approval
         if let approvalRow = rows["approvalState"] as? [String: Any],
            let approvalVal = approvalRow["val"] as? [String: Any] {
             if let pending = approvalVal["pending"] as? [Any], !pending.isEmpty {
-                return (.waitingApproval, "请求工具权限")
+                return (.waitingApproval, .toolApproval)
             }
             if let pendingDict = approvalVal["pending"] as? [String: Any], !pendingDict.isEmpty {
-                return (.waitingApproval, "请求工具权限")
+                return (.waitingApproval, .toolApproval)
             }
             if let awaiting = approvalVal["awaitingApproval"] as? Bool, awaiting {
-                return (.waitingApproval, "请求工具权限")
+                return (.waitingApproval, .toolApproval)
             }
             if let turnOpen = approvalVal["turnOpen"] as? Bool, turnOpen {
-                return (.running, "运行中")
+                return (.running, .running)
             }
         }
 
@@ -171,14 +171,14 @@ public final class DeepSeekHarnessAdapter: SessionAdapter {
         if let tbRow = rows["turnBoundary"] as? [String: Any],
            let tbVal = tbRow["val"] as? [String: Any],
            let openSeq = tbVal["openTurnStartSeq"], !(openSeq is NSNull) {
-            return (.running, "执行中")
+            return (.running, .running)
         }
 
         if let inboxRow = rows["inbox"] as? [String: Any],
            let inboxVal = inboxRow["val"] as? [String: Any],
            let claim = inboxVal["claim"] as? [String: Any],
            let pending = claim["pending"] as? [Any], !pending.isEmpty {
-            return (.running, "执行中")
+            return (.running, .running)
         }
 
         if now.timeIntervalSince(updatedAt) < 7200 {

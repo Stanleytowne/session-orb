@@ -56,14 +56,14 @@ public enum SessionStatus: String, Codable, Comparable {
         lhs.priority < rhs.priority
     }
 
-    public var label: String {
+    public var label: OrbText {
         switch self {
-        case .waitingApproval: return "待确认"
-        case .running: return "运行中"
-        case .unread: return "待查收"
-        case .error: return "出错"
-        case .done: return "已完成"
-        case .idle: return "空闲"
+        case .waitingApproval: return .waiting
+        case .running: return .running
+        case .unread: return .unread
+        case .error: return .error
+        case .done: return .done
+        case .idle: return .idle
         }
     }
 
@@ -93,7 +93,7 @@ public struct AgentSession: Identifiable, Equatable {
     public var subtitle: String?
     public var workspace: String?
     public var status: SessionStatus
-    public var detail: String?
+    public var detail: OrbText?
     public var isRemote: Bool
     public var remoteHostLabel: String?
     public var updatedAt: Date
@@ -113,7 +113,7 @@ public struct AgentSession: Identifiable, Equatable {
         subtitle: String? = nil,
         workspace: String? = nil,
         status: SessionStatus,
-        detail: String? = nil,
+        detail: OrbText? = nil,
         isRemote: Bool = false,
         remoteHostLabel: String? = nil,
         updatedAt: Date,
@@ -147,19 +147,26 @@ public struct AgentSession: Identifiable, Equatable {
         sideChats.reduce(updatedAt) { max($0, $1.updatedAt) }
     }
 
-    public var relativeTimeText: String {
-        relativeTime(at: Date())
+    func displayTitle(in language: AppLanguage) -> String {
+        if !title.isEmpty { return title }
+        if parentSessionId != nil { return language[.sideChat] }
+        return isRemote ? language[.remoteSession] : language[.untitled(source.displayName)]
     }
 
-    func relativeTime(at now: Date) -> String {
+    func displaySubtitle(in language: AppLanguage) -> String? {
+        if source == .deepseekHarness, subtitle == "default-workspace" { return language[.defaultWorkspace] }
+        return subtitle
+    }
+
+    func relativeTime(at now: Date, in language: AppLanguage) -> String {
         let age = now.timeIntervalSince(updatedAt)
-        guard age.isFinite, age < Double(Int.max) else { return "更早" }
-        if age < 60 { return "刚刚" }
+        guard age.isFinite, age < Double(Int.max) else { return language[.earlier] }
+        if age < 60 { return language[.justNow] }
         let delta = Int(age)
-        if delta < 3600 { return "\(delta / 60)分钟前" }
-        if delta < 86400 { return "\(delta / 3600)小时前" }
+        if delta < 3600 { return language[OrbText("\(delta / 60)分钟前", "\(delta / 60)m ago")] }
+        if delta < 86400 { return language[OrbText("\(delta / 3600)小时前", "\(delta / 3600)h ago")] }
         let days = delta / 86400
-        if days < 7 { return "\(days)天前" }
+        if days < 7 { return language[OrbText("\(days)天前", "\(days)d ago")] }
         let formatter = DateFormatter()
         formatter.dateFormat = "MM/dd"
         return formatter.string(from: updatedAt)
@@ -218,4 +225,6 @@ public struct WebhookEventPayload: Codable {
     public let detail: String?
     public let hostId: String?
     public let timestamp: Double?
+    var hookEvent: String? = nil
+    var toolName: String? = nil
 }

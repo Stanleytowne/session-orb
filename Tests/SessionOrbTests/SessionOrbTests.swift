@@ -276,11 +276,11 @@ final class SessionOrbTests: XCTestCase {
         let states = CodexDesktopLogReader.reduceStates(events: events, now: now, isAppRunning: true)
         XCTAssertEqual(states[tidRunning]?.status, .running)
         // Empty reasoning summary preserves the previous meaningful step label
-        XCTAssertEqual(states[tidRunning]?.detail, "Refining layout CSS")
+        XCTAssertEqual(states[tidRunning]?.detail?.chinese, "Refining layout CSS")
         XCTAssertEqual(states[tidWaiting]?.status, .waitingApproval)
         XCTAssertEqual(states[tidDone]?.status, .done)
         XCTAssertEqual(states[tidStopped]?.status, .done)
-        XCTAssertEqual(states[tidStopped]?.detail, "已中止")
+        XCTAssertEqual(states[tidStopped]?.detail?.chinese, "已中止")
 
         // If Codex Desktop is closed, running threads must decay rather than stick as ghosts
         let closedStates = CodexDesktopLogReader.reduceStates(events: events, now: now, isAppRunning: false)
@@ -360,7 +360,7 @@ final class SessionOrbTests: XCTestCase {
         XCTAssertTrue(session.isRemote)
         XCTAssertEqual(session.remoteHostLabel, "devbox")
         XCTAssertEqual(session.status, .running)
-        XCTAssertEqual(session.detail, "Benchmarking frame times")
+        XCTAssertEqual(session.detail?.chinese, "Benchmarking frame times")
         XCTAssertEqual(session.jumpTarget, .codexThread(id: tid, hostId: "remote-ssh-discovered:devbox"))
     }
 

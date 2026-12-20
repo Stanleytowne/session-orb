@@ -9,19 +9,20 @@
 </p>
 
 <p align="center">
+  <strong><a href="https://github.com/Stanleytowne/session-orb/releases/latest/download/SessionOrb.dmg">Download for macOS (.dmg)</a></strong> ·
+  <a href="#quick-start">Installation</a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="#quick-start">Quick start</a> ·
   <a href="#clients-and-permissions">Clients and permissions</a>
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/preview-light.png">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/preview-dark-en.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/preview-light-en.png">
     <img src="docs/demo-en.gif" width="868" alt="Hovering over the orb opens the session list. One agent needs approval to publish a beta. Another is editing SearchIndex.swift and running tests.">
   </picture>
   <br>
-  <sub>12-second demo with fictional sessions · The app UI is in Simplified Chinese · <a href="docs/preview-light.png">Light screenshot</a> · <a href="docs/preview-dark.png">Dark screenshot</a></sub>
+  <sub>12-second demo with fictional sessions · <a href="docs/preview-light-en.png">Light screenshot</a> · <a href="docs/preview-dark-en.png">Dark screenshot</a></sub>
 </p>
 
 ## Reading the orb
@@ -30,17 +31,30 @@ The **orange 1** in the demo means one agent is waiting for your approval to pub
 
 | <img src="docs/states/waiting.png" width="68" alt="Amber 1"> | <img src="docs/states/running.png" width="68" alt="Blue 2"> | <img src="docs/states/unread.png" width="68" alt="Green 3"> | <img src="docs/states/error.png" width="68" alt="Red exclamation mark"> | <img src="docs/states/done.png" width="68" alt="Teal checkmark"> | <img src="docs/states/idle.png" width="68" alt="Gray ring"> |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| Needs input | Running | Unread | Error | Done | Idle |
+| Waiting | Running | Unread | Error | Done | Idle |
 
-1. **Hover over the orb** to see recent sessions across clients. Side chats appear under their parent. Filter by client or choose **进行中** for active work.
+1. **Hover over the orb** to see recent sessions across clients. Side chats appear under their parent. Filter by client or choose **Active** for active work.
 2. **Rest the pointer on a row** for about 0.36 seconds. Up to five recent actions appear beside the list, newest at the bottom. The preview updates while you hover, without switching windows or marking the session as read.
 3. **Click a session** to return to its app. Click the orb or the pin to keep the list open, or drag the orb to a different spot on your screen.
 
-Right-click a row to mark it read or hide it. Hidden sessions are excluded from counts. Restore them from the `…` menu.
+Right-click a row to choose **Mark as Read** or **Hide Session**. Hidden sessions are excluded from counts. Use **… → Show Hidden Sessions** to find them again.
 
 ## Quick start
 
-Requires **macOS 14+** and **Swift 5.9+** from Xcode or the Command Line Tools. SessionOrb uses SwiftUI, AppKit and system SQLite with no Swift package dependencies.
+**macOS 14 or later · Apple silicon and Intel · No build tools required**
+
+1. [Download SessionOrb.dmg](https://github.com/Stanleytowne/session-orb/releases/latest/download/SessionOrb.dmg) and open the disk image.
+2. Drag **SessionOrb** to **Applications**. Quit the old version first if you’re updating.
+3. Open **SessionOrb** from Applications. Hover over the orb near the right edge of your desktop. If you lose it, choose **Reset Orb Position** from the menu bar.
+
+**First launch** · This build is ad-hoc signed and has not been notarized by Apple. If macOS can’t verify the developer, check the [release notes](https://github.com/Stanleytowne/session-orb/releases/latest) and [SHA-256 checksum](https://github.com/Stanleytowne/session-orb/releases/latest/download/SessionOrb.dmg.sha256). Only if you trust the download, follow [Apple’s instructions](https://support.apple.com/en-us/102445) for **System Settings → Privacy & Security → Open Anyway**.
+
+**Language** · Open **… → Language** in the session list or **SessionOrb → Language** in the menu bar. Choose **System Default**, **English** or **简体中文**. Changes take effect immediately and persist across launches. Titles, filenames and agent replies stay in their original language.
+
+<details>
+<summary>Build from source</summary>
+
+Install Swift 5.9+ using Xcode or the Command Line Tools. SessionOrb uses SwiftUI, AppKit and system SQLite with no Swift package dependencies.
 
 ```bash
 git clone https://github.com/Stanleytowne/session-orb.git
@@ -49,11 +63,11 @@ cd session-orb
 open dist/SessionOrb.app
 ```
 
-The orb appears near the right edge of your desktop. If you lose it, open the SessionOrb menu bar item and choose **重置悬浮球位置** to reset its position. You can move the app to Applications. Quit any running copy before replacing it.
+</details>
 
 ## Clients and permissions
 
-All three clients support local session lists and activity previews **without Accessibility permission**. You can turn off **使用辅助功能** in the `…` menu.
+All three clients support local session lists and activity previews **without Accessibility permission**. You can turn off **Use Accessibility** in the `…` menu.
 
 | Client | What SessionOrb reads | When you click a session |
 | --- | --- | --- |
@@ -61,7 +75,7 @@ All three clients support local session lists and activity previews **without Ac
 | **Antigravity** | Local session summaries, side chat annotations, transcripts and optional hook events | With Accessibility, tries to locate the conversation or side chat. Otherwise opens the app. |
 | **DeepSeek Harness (DSH)** | Local JSON projections and, when `zstd` is available, compressed v4 logs | With Accessibility, tries to select the sidebar entry. Otherwise opens the app. |
 
-For Antigravity remote sessions missing from the local database, SessionOrb can check the visible sidebar. Enable **使用辅助功能** and choose **授权辅助功能…** to grant access. Duplicate titles, collapsed projects or client UI changes can limit navigation.
+For Antigravity remote sessions missing from the local database, SessionOrb can check the visible sidebar. Enable **Use Accessibility** and choose **Grant Accessibility Access…** to grant access. Duplicate titles, collapsed projects or client UI changes can limit navigation.
 
 ## Activity and privacy
 
@@ -69,7 +83,7 @@ The preview can show file reads, edits, searches, test runs, requests for input 
 
 SessionOrb reads activity on demand and keeps the preview in memory. It excludes user input events, internal reasoning, raw commands and terminal output. It does not send sessions to an external model.
 
-**Sharing your screen?** Turn off **悬停预览最近活动** in the `…` menu to hide previews. Session titles are still visible in the list. You can hide the orb from the menu bar.
+**Sharing your screen?** Turn off **Preview Activity on Hover** in the `…` menu to hide previews. Session titles are still visible in the list. To hide the list as well, choose **Hide Orb** from the menu bar.
 
 <details>
 <summary>Local files, limits and signing</summary>

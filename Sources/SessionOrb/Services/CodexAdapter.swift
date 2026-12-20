@@ -76,11 +76,11 @@ public final class CodexAdapter: SessionAdapter {
             if let start = active[id], start > max(localTime, desktopTime) {
                 row.status = .running
                 row.updatedAt = max(row.updatedAt, start)
-                row.detail = row.isRemote ? "远程运行中" : "运行中"
+                row.detail = row.isRemote ? .remoteRunning : .running
                 row.canInferUnread = true
                 row.recentActivity = [.status(.running, at: start)]
             }
-            if row.detail == "已中止" {
+            if row.detail == .interrupted {
                 row.canInferUnread = false
                 return row
             }
@@ -129,16 +129,16 @@ public final class CodexAdapter: SessionAdapter {
         switch live.status {
         case .running:
             updated.status = .running
-            updated.detail = live.detail ?? (updated.isRemote ? "远程运行中" : "思考中")
+            updated.detail = live.detail ?? (updated.isRemote ? .remoteRunning : .thinking)
         case .waitingApproval:
             // If user already submitted a reply after the question notification, transition back to running
             if let userActivityDate, userActivityDate > live.lastEventAt.addingTimeInterval(2),
                now.timeIntervalSince(userActivityDate) < 300 {
                 updated.status = .running
-                updated.detail = updated.isRemote ? "远程运行中" : "思考中"
+                updated.detail = updated.isRemote ? .remoteRunning : .thinking
             } else {
                 updated.status = .waitingApproval
-                updated.detail = live.detail ?? "等待你的回答"
+                updated.detail = live.detail ?? .waitAnswer
             }
         case .done:
             // Turn-complete / interrupt is authoritative over heuristic recency timers
@@ -246,7 +246,7 @@ public final class CodexAdapter: SessionAdapter {
                 subtitle = hostLabel
             }
 
-            let fallbackTitle = subtitle ?? (isRemote ? "远程会话" : "Codex 会话")
+            let fallbackTitle = subtitle ?? ""
             let title = AgentSession.cleanTitle(displayTitle, fallback: fallbackTitle)
 
             let age = now.timeIntervalSince(updatedAt)
@@ -335,7 +335,7 @@ public final class CodexAdapter: SessionAdapter {
             let workspaceName = cwd.isEmpty ? "" : URL(fileURLWithPath: cwd).lastPathComponent
             let cleanTitle = AgentSession.cleanTitle(
                 rawTitle,
-                fallback: workspaceName.isEmpty ? "Codex 会话" : workspaceName
+                fallback: workspaceName
             )
 
             let signal = inspectRolloutTail(path: rolloutPath, now: now)
@@ -349,7 +349,7 @@ public final class CodexAdapter: SessionAdapter {
 
             if let parentId = attachedParentId, !parentId.isEmpty, parentId != id {
                 let pRaw = !parentName.isEmpty ? parentName : parentTitle
-                let pClean = AgentSession.cleanTitle(pRaw, fallback: workspaceName.isEmpty ? "Codex 会话" : workspaceName)
+                let pClean = AgentSession.cleanTitle(pRaw, fallback: workspaceName)
                 var child = AgentSession(
                     id: "codex:\(id)",
                     rawId: id,
@@ -436,30 +436,30 @@ public final class CodexAdapter: SessionAdapter {
                 let item = payload["item"] as? [String: Any]
                 let itemKind = item?["type"] as? String
                 let phase = (item?["phase"] ?? payload["phase"]) as? String
-                func signal(_ status: SessionStatus, _ detail: String? = nil) -> CodexLiveThreadState {
+                func signal(_ status: SessionStatus, _ detail: OrbText? = nil) -> CodexLiveThreadState {
                     CodexLiveThreadState(status: status, detail: detail, lastEventAt: at)
                 }
                 if kind == "request_user_input" || (kind == "function_call" && name == "request_user_input") {
-                    return signal(.waitingApproval, "等待你的回答")
+                    return signal(.waitingApproval, .waitAnswer)
                 }
                 if kind.hasSuffix("approval_request") || kind == "elicitation_request" {
-                    return signal(.waitingApproval, "等待你的确认")
+                    return signal(.waitingApproval, .waitApproval)
                 }
                 switch kind {
                 case "task_complete", "turn_complete": return signal(.done)
-                case "turn_aborted", "task_aborted": return signal(.done, "已中止")
+                case "turn_aborted", "task_aborted": return signal(.done, .interrupted)
                 case "user_message", "task_started", "turn_started", "agent_reasoning", "reasoning":
-                    return signal(.running, "运行中")
+                    return signal(.running, .running)
                 case "function_call", "custom_tool_call", "exec_command_begin", "function_call_output", "custom_tool_call_output":
-                    return signal(.running, "正在执行工具")
+                    return signal(.running, .usingTool)
                 case "item_completed" where itemKind != "AgentMessage":
                     if ["CommandExecution", "McpToolCall", "UserMessage", "FileChange", "Reasoning"].contains(itemKind) {
-                        return signal(.running, "运行中")
+                        return signal(.running, .running)
                     }
                 case "agent_message", "item_completed", "message":
                     if kind == "message", payload["role"] as? String != "assistant" { continue }
                     if phase == "final_answer" || phase == "final" { return signal(.done) }
-                    if phase == "commentary" { return signal(.running, "运行中") }
+                    if phase == "commentary" { return signal(.running, .running) }
                 default: break
                 }
             }
@@ -641,7 +641,7 @@ public final class CodexAdapter: SessionAdapter {
             if let projLabel = projectInfo?.label, !projLabel.isEmpty {
                 fallbackTitle = projLabel
             } else {
-                fallbackTitle = "远程会话 (\(hostLabel))"
+                fallbackTitle = ""
             }
 
             let title: String
@@ -653,10 +653,10 @@ public final class CodexAdapter: SessionAdapter {
 
             let age = now.timeIntervalSince(updatedAt)
             let status: SessionStatus
-            let detail: String?
+            let detail: OrbText?
             if activity != nil && age < 30 {
                 status = .running
-                detail = "远程活跃中"
+                detail = .remoteRunning
             } else if age < 7200 {
                 status = .done
                 detail = nil

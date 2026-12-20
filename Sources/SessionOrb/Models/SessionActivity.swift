@@ -13,10 +13,10 @@ struct ActivityStep: Equatable {
     }
 
     let kind: Kind
-    let text: String
+    let text: OrbText
     let time: Date?
 
-    static func status(_ status: SessionStatus, at date: Date, detail: String? = nil) -> ActivityStep {
+    static func status(_ status: SessionStatus, at date: Date, detail: OrbText? = nil) -> ActivityStep {
         let kind: Kind
         switch status {
         case .running: kind = .progress
@@ -29,6 +29,10 @@ struct ActivityStep: Equatable {
     }
 
     init(_ kind: Kind, _ text: String, _ time: Date? = nil) {
+        self.init(kind, OrbText(verbatim: text), time)
+    }
+
+    init(_ kind: Kind, _ text: OrbText, _ time: Date? = nil) {
         self.kind = kind
         self.text = text
         self.time = time

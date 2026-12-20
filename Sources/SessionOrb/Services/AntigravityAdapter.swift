@@ -103,7 +103,7 @@ public final class AntigravityAdapter: SessionAdapter {
             let titleSource = !rawTitle.isEmpty ? rawTitle : preview
             let title = AgentSession.cleanTitle(
                 titleSource,
-                fallback: workspaceName?.isEmpty == false ? workspaceName! : "Antigravity 会话"
+                fallback: workspaceName ?? ""
             )
 
             var status = Self.mapStatus(
@@ -112,11 +112,11 @@ public final class AntigravityAdapter: SessionAdapter {
                 updatedAt: updatedAt,
                 now: now
             )
-            var detail: String? = status == .running ? "执行中" : nil
+            var detail: OrbText? = status == .running ? .running : nil
 
             if let childStatus = activeChildStatusByParent[id], childStatus < status {
                 status = childStatus
-                detail = childStatus == .waitingApproval ? "子任务等待确认" : "子任务运行中"
+                detail = childStatus == .waitingApproval ? .childWaiting : .childRunning
             }
 
             sessions.append(AgentSession(
@@ -189,7 +189,7 @@ public final class AntigravityAdapter: SessionAdapter {
 
                 let existingParent = parentsById[parentId]
                 let resolvedParentTitle = existingParent?.title ?? side.parentTitle
-                let sideTitle = AgentSession.cleanTitle(side.title, fallback: "Side Chat")
+                let sideTitle = AgentSession.cleanTitle(side.title, fallback: "")
 
                 activeOrRecentSideChats.append(AgentSession(
                     id: "antigravity:side:\(side.id)",
@@ -223,7 +223,7 @@ public final class AntigravityAdapter: SessionAdapter {
             } else if let firstSide = parsedSideChats.first {
                 // Parent was older than the local query limit, but has a recently active side chat:
                 // create a lightweight parent entry so the side chat nests cleanly underneath it.
-                let parentTitle = AgentSession.cleanTitle(firstSide.parentTitle, fallback: "Antigravity 会话")
+                let parentTitle = AgentSession.cleanTitle(firstSide.parentTitle, fallback: "")
                 let newestSideDate = activeOrRecentSideChats.map(\.updatedAt).max() ?? mtime
                 parentsById[parentId] = AgentSession(
                     id: "antigravity:\(parentId)",
@@ -253,7 +253,7 @@ public final class AntigravityAdapter: SessionAdapter {
         sideId: String,
         fallbackDate: Date,
         now: Date
-    ) -> (SessionStatus, String?, Date) {
+    ) -> (SessionStatus, OrbText?, Date) {
         let transcriptPath = baseDir + "/brain/\(sideId)/.system_generated/logs/transcript.jsonl"
         let walPath = baseDir + "/conversations/\(sideId).db-wal"
 
@@ -265,7 +265,7 @@ public final class AntigravityAdapter: SessionAdapter {
         // old SQLite files, which would falsely stamp weeks-old side chats as "just now".
         // Always prefer the real `created_at` timestamp from the last JSONL step in transcript.jsonl.
         var lastStepDate: Date? = nil
-        var inferredFromTranscript: (SessionStatus, String?)? = nil
+        var inferredFromTranscript: (SessionStatus, OrbText?)? = nil
         if let tailText = transcript?.tail(of: transcriptPath) {
             lastStepDate = Self.extractLastTranscriptTimestamp(tailText: tailText)
             let effectiveDate = lastStepDate ?? transcriptMtime ?? .distantPast
@@ -287,7 +287,7 @@ public final class AntigravityAdapter: SessionAdapter {
                 return (.waitingApproval, inferredFromTranscript?.1, max(realUpdatedAt, walMtime))
             }
             if inferredFromTranscript?.0 == .running || walNewerThanTranscript {
-                return (.running, inferredFromTranscript?.1 ?? "Side 运行中", max(realUpdatedAt, walMtime))
+                return (.running, inferredFromTranscript?.1 ?? .sideRunning, max(realUpdatedAt, walMtime))
             }
         }
 
@@ -343,7 +343,7 @@ public final class AntigravityAdapter: SessionAdapter {
             seen.insert(id)
             items.append(AntigravitySideQuestion(
                 id: id,
-                title: titlesById[id] ?? "Side Chat",
+                title: titlesById[id] ?? "",
                 parentId: parentId,
                 parentTitle: parentTitle
             ))
@@ -351,7 +351,7 @@ public final class AntigravityAdapter: SessionAdapter {
         return items
     }
 
-    public static func inferTranscriptStatus(tailText: String, fileAge: TimeInterval) -> (SessionStatus, String?)? {
+    public static func inferTranscriptStatus(tailText: String, fileAge: TimeInterval) -> (SessionStatus, OrbText?)? {
         let lines = tailText.split(separator: "\n").suffix(12).reversed()
         for line in lines {
             guard let data = line.data(using: .utf8),
@@ -365,32 +365,32 @@ public final class AntigravityAdapter: SessionAdapter {
             let toolNames = toolCalls.compactMap { ($0["name"] as? String)?.lowercased() }
 
             if statusStr.contains("WAITING") || statusStr.contains("APPROVAL") || statusStr.contains("PENDING_USER") {
-                return fileAge < 7200 ? (.waitingApproval, "等待确认") : (.idle, nil)
+                return fileAge < 7200 ? (.waitingApproval, .waitApproval) : (.idle, nil)
             }
             if toolNames.contains("ask_question") && fileAge < 1800 {
-                return (.waitingApproval, "等待回答")
+                return (.waitingApproval, .waitAnswer)
             }
             if statusStr.contains("RUNNING") || statusStr.contains("IN_PROGRESS") || statusStr.contains("GENERATING") {
-                return fileAge < 600 ? (.running, "子会话运行中") : (.idle, nil)
+                return fileAge < 600 ? (.running, .sideRunning) : (.idle, nil)
             }
             if statusStr.contains("ERROR") || statusStr.contains("FAILED") {
-                return (.error, "执行出错")
+                return (.error, .failed)
             }
 
             // Last recorded step is DONE: determine whether the turn actually finished or is mid-loop
             if (sourceStr.contains("USER") || typeStr == "USER_INPUT") && fileAge < 180 {
-                return (.running, "Side 思考中")
+                return (.running, .sideThinking)
             }
             if typeStr == "PLANNER_RESPONSE" {
                 if !toolCalls.isEmpty && fileAge < 180 {
-                    return (.running, "Side 执行工具中")
+                    return (.running, .sideUsingTool)
                 }
                 // Text-only final model response with status DONE -> turn finished
                 return (fileAge < 7200 ? .done : .idle, nil)
             }
             // Tool output step completed; model is likely generating next step if very recent
             if fileAge < 90 {
-                return (.running, "Side 思考中")
+                return (.running, .sideThinking)
             }
             return (fileAge < 7200 ? .done : .idle, nil)
         }

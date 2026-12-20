@@ -37,12 +37,12 @@ enum ActivityParser {
         let type = payload["type"] as? String
         switch type {
         case "turn_started", "task_started", "user_message":
-            return [ActivityStep(.start, "开始处理本轮任务", date)]
+            return [ActivityStep(.start, .turnStarted, date)]
         case "turn_aborted", "task_aborted":
-            return [ActivityStep(.stopped, "已停止本轮任务", date)]
+            return [ActivityStep(.stopped, .turnStopped, date)]
         case "task_complete", "turn_complete":
             if let text = excerpt(payload["last_agent_message"]) { return [ActivityStep(.reply, text, date)] }
-            return [ActivityStep(.done, "本轮任务已完成", date)]
+            return [ActivityStep(.done, .turnCompleted, date)]
         case "agent_message":
             return message(payload, date: date)
         case "message" where payload["role"] as? String == "assistant":
@@ -56,27 +56,27 @@ enum ActivityParser {
                 if let id = item["id"] as? String { calls.insert(id) }
                 let command = (item["command"] as? [String])?.last ?? item["command"] as? String ?? ""
                 let failed = item["status"] as? String == "failed" || (item["exit_code"] as? Int ?? 0) != 0
-                if failed { return [ActivityStep(.error, "命令未成功执行", at)] }
+                if failed { return [ActivityStep(.error, .commandFailed, at)] }
                 if let parsed = (item["parsed_cmd"] as? [Object])?.first, parsed["type"] as? String == "read" {
                     return [file(.read, path: parsed["path"] ?? parsed["name"], at: at)]
                 }
                 return [shell(command, date: at)]
-            case "FileChange": return [ActivityStep(.edit, "修改项目文件", at)]
-            case "ImageView": return [ActivityStep(.read, "查看图片", at)]
-            case "WebSearch": return [ActivityStep(.search, "搜索网页", at)]
+            case "FileChange": return [ActivityStep(.edit, .editFile, at)]
+            case "ImageView": return [ActivityStep(.read, .viewImage, at)]
+            case "WebSearch": return [ActivityStep(.search, .searchWeb, at)]
             case "Extension" where item["kind"] as? String == "web.search":
                 switch (item["action"] as? Object)?["type"] as? String {
-                case "openPage": return [ActivityStep(.read, "查阅网页", at)]
-                case "findInPage": return [ActivityStep(.search, "在网页中查找", at)]
-                case "search": return [ActivityStep(.search, "搜索网页", at)]
+                case "openPage": return [ActivityStep(.read, .readPage, at)]
+                case "findInPage": return [ActivityStep(.search, .findOnPage, at)]
+                case "search": return [ActivityStep(.search, .searchWeb, at)]
                 default: return []
                 }
             case "McpToolCall":
                 if let id = item["id"] as? String { calls.insert(id) }
-                if item["status"] as? String == "failed" { return [ActivityStep(.error, "工具返回错误", at)] }
+                if item["status"] as? String == "failed" { return [ActivityStep(.error, .toolFailed, at)] }
                 if item["server"] as? String == "cua_repl" {
                     let title = excerpt(arguments(item["arguments"])["title"])
-                    return [ActivityStep(.tool, title ?? "操作应用界面", at)]
+                    return [ActivityStep(.tool, title.map(OrbText.init(verbatim:)) ?? .useApp, at)]
                 }
                 return [tool(item["tool"] as? String ?? "", args: [:], date: at)]
             default: return []
@@ -90,14 +90,14 @@ enum ActivityParser {
         case "exec_command_begin", "exec_command_end":
             if let id = payload["call_id"] as? String, !calls.insert(id).inserted { return [] }
             if let code = payload["exit_code"] as? Int, code != 0 {
-                return [ActivityStep(.error, "命令未成功执行", date)]
+                return [ActivityStep(.error, .commandFailed, date)]
             }
             let command = (payload["command"] as? [String])?.last ?? payload["command"] as? String ?? ""
             return [shell(command, date: date)]
         case "request_user_input", "elicitation_request", "exec_approval_request", "apply_patch_approval_request":
-            return [ActivityStep(.question, "等待你的确认", date)]
+            return [ActivityStep(.question, .waitApproval, date)]
         case "error":
-            return [ActivityStep(.error, "执行出错", date)]
+            return [ActivityStep(.error, .failed, date)]
         default: return []
         }
     }
@@ -115,14 +115,14 @@ enum ActivityParser {
     private static func antigravity(_ event: Object) -> [ActivityStep] {
         let date = timestamp(event["created_at"])
         if event["type"] as? String == "USER_INPUT" {
-            return [ActivityStep(.start, "开始处理本轮任务", date)]
+            return [ActivityStep(.start, .turnStarted, date)]
         }
         if event["type"] as? String == "ERROR_MESSAGE" || event["status"] as? String == "FAILED" {
-            return [ActivityStep(.error, "执行出错", date)]
+            return [ActivityStep(.error, .failed, date)]
         }
         guard event["source"] as? String == "MODEL" else { return [] }
         if (event["exit_code"] as? Int ?? 0) != 0 {
-            return [ActivityStep(.error, "工具返回错误", date)]
+            return [ActivityStep(.error, .toolFailed, date)]
         }
         guard event["type"] as? String == "PLANNER_RESPONSE" else { return [] }
         let calls = event["tool_calls"] as? [Object] ?? []
@@ -138,12 +138,12 @@ enum ActivityParser {
         let date = timestamp(event["time"])
         guard let data = event["data"] as? Object else { return [] }
         switch event["type"] as? String {
-        case "turn/start": return [ActivityStep(.start, "开始处理本轮任务", date)]
+        case "turn/start": return [ActivityStep(.start, .turnStarted, date)]
         case "tool/call":
             return [tool(data["name"] as? String ?? "", args: arguments(data["arguments"]), date: date)]
         case "tool/result":
             if let message = data["message"] as? Object, message["isError"] as? Bool == true {
-                return [ActivityStep(.error, "工具返回错误", date)]
+                return [ActivityStep(.error, .toolFailed, date)]
             }
         case "assistant/message":
             if let message = data["message"] as? Object, message["role"] as? String == "assistant",
@@ -153,8 +153,8 @@ enum ActivityParser {
             }
         case "turn/end":
             let reason = (data["reason"] as? Object)?["kind"] as? String
-            if reason == "aborted" { return [ActivityStep(.stopped, "已停止本轮任务", date)] }
-            if reason == "error" { return [ActivityStep(.error, "执行出错", date)] }
+            if reason == "aborted" { return [ActivityStep(.stopped, .turnStopped, date)] }
+            if reason == "error" { return [ActivityStep(.error, .failed, date)] }
         default: break
         }
         return []
@@ -205,54 +205,53 @@ enum ActivityParser {
         case "edit_file", "write_file", "apply_patch", "edit", "write", "replace_file_content":
             return file(.edit, path: args["Path"] ?? args["file_path"] ?? args["path"], at: date)
         case "search_web", "web_search", "advanced_search", "multi_search", "web.run":
-            return ActivityStep(.search, "搜索网页", date)
-        case "web_fetch", "open_url": return ActivityStep(.read, "查阅网页", date)
-        case "search", "grep", "grep_search", "find_by_name": return ActivityStep(.search, "搜索项目文件", date)
-        case "list_dir", "list_directory": return ActivityStep(.read, "查看目录", date)
+            return ActivityStep(.search, .searchWeb, date)
+        case "web_fetch", "open_url": return ActivityStep(.read, .readPage, date)
+        case "search", "grep", "grep_search", "find_by_name": return ActivityStep(.search, .searchFiles, date)
+        case "list_dir", "list_directory": return ActivityStep(.read, .listDirectory, date)
         case "update_steps", "update_plan", "manage_task", "update_focus", "todowrite":
-            return ActivityStep(.progress, "更新任务进度", date)
-        case "invoke_subagent", "spawn_agent": return ActivityStep(.tool, "启动子任务", date)
-        case "request_user_input", "request_user_input_async", "ask_question": return ActivityStep(.question, "等待你回答", date)
-        case "view_image": return ActivityStep(.read, "查看图片", date)
-        case "read_thread": return ActivityStep(.read, "查看会话记录", date)
-        case "list_threads": return ActivityStep(.search, "查找相关会话", date)
-        case "office_render": return ActivityStep(.tool, "渲染文档预览", date)
-        case "webview_browser": return ActivityStep(.tool, "操作浏览器", date)
+            return ActivityStep(.progress, .updatePlan, date)
+        case "invoke_subagent", "spawn_agent": return ActivityStep(.tool, .startSubtask, date)
+        case "request_user_input", "request_user_input_async", "ask_question": return ActivityStep(.question, .waitAnswer, date)
+        case "view_image": return ActivityStep(.read, .viewImage, date)
+        case "read_thread": return ActivityStep(.read, .readSession, date)
+        case "list_threads": return ActivityStep(.search, .findSessions, date)
+        case "office_render": return ActivityStep(.tool, .renderDocument, date)
+        case "webview_browser": return ActivityStep(.tool, .useBrowser, date)
         default:
-            if name.contains("browser") { return ActivityStep(.tool, "操作浏览器", date) }
-            return ActivityStep(.tool, "调用工具", date)
+            if name.contains("browser") { return ActivityStep(.tool, .useBrowser, date) }
+            return ActivityStep(.tool, .useTool, date)
         }
     }
 
     /// Classify the command without echoing shell input or arguments.
     private static func shell(_ command: String, date: Date?) -> ActivityStep {
         let command = String(command.prefix(2048)).lowercased()
-        let categories: [(String, ActivityStep.Kind, String)] = [
+        let categories: [(String, ActivityStep.Kind, OrbText)] = [
             (#"\b(swift test|pytest|xcodebuild test|cargo test|go test|npm (run )?test|pnpm test|yarn test|vitest|jest)\b"#,
-             .test, "运行测试"),
-            (#"\b(swift build|xcodebuild|cargo build|go build|npm run build|pnpm build|make|build_app\.sh)\b"#, .tool, "构建项目"),
-            (#"\bgit (status|diff|log|show)\b"#, .read, "检查 Git 变更"),
-            (#"\bgit commit\b"#, .edit, "提交本地更改"),
-            (#"\b(apply_patch|sed -i)\b"#, .edit, "修改项目文件"),
-            (#"\b(rg|grep|find)\b"#, .search, "搜索项目文件"),
-            (#"\b(ls|tree|pwd)\b"#, .read, "查看项目目录"),
-            (#"\b(cat|head|tail|sed)\b"#, .read, "查看文件内容"),
-            (#"\b(python3?|node|ruby|swift)\b"#, .tool, "运行脚本")
+             .test, .runTests),
+            (#"\b(swift build|xcodebuild|cargo build|go build|npm run build|pnpm build|make|build_app\.sh)\b"#, .tool, .build),
+            (#"\bgit (status|diff|log|show)\b"#, .read, .checkGit),
+            (#"\bgit commit\b"#, .edit, .commit),
+            (#"\b(apply_patch|sed -i)\b"#, .edit, .editFile),
+            (#"\b(rg|grep|find)\b"#, .search, .searchFiles),
+            (#"\b(ls|tree|pwd)\b"#, .read, .viewProject),
+            (#"\b(cat|head|tail|sed)\b"#, .read, .viewFile),
+            (#"\b(python3?|node|ruby|swift)\b"#, .tool, .script)
         ]
         for (pattern, kind, label) in categories where command.range(of: pattern, options: .regularExpression) != nil {
             return ActivityStep(kind, label, date)
         }
-        return ActivityStep(.tool, "运行命令", date)
+        return ActivityStep(.tool, .command, date)
     }
 
     private static func file(_ kind: ActivityStep.Kind, path: Any?, at date: Date?) -> ActivityStep {
-        let action = kind == .read ? "读取" : "修改"
         guard let path = path as? String, let basename = path.split(separator: "/").last,
               basename.count <= 64, !basename.hasPrefix("."),
               basename.range(of: #"^[\p{L}\p{N}_. -]+$"#, options: .regularExpression) != nil else {
-            return ActivityStep(kind, action + "项目文件", date)
+            return ActivityStep(kind, kind == .read ? .readFile : .editFile, date)
         }
-        return ActivityStep(kind, action + " " + basename, date)
+        return ActivityStep(kind, kind == .read ? .read(String(basename)) : .edit(String(basename)), date)
     }
 
     /// Only short visible prose, with common secrets, links and Markdown noise removed.

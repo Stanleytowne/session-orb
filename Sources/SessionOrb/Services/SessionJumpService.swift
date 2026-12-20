@@ -81,6 +81,8 @@ public final class SessionJumpService {
             activateApp(bundle) { [weak self] app in
                 guard let self, self.requestID == id else { return }
                 guard let app else { finish(.unavailable); return }
+                // A translated fallback title is never an addressable sidebar item.
+                guard !title.isEmpty, sideTitle?.isEmpty != true else { finish(.notFound); return }
                 let pid = app.processIdentifier
                 DispatchQueue.global(qos: .userInitiated).async {
                     let navigator = self.sidebarNavigator

@@ -14,6 +14,7 @@ public struct SessionPopoverView: View {
     @State private var hoveredFilter: SessionFilter?
     @State private var menuHovered = false
 
+    private var language: AppLanguage { store.language }
     private var ink: Color { PanelStyle.text(mode) }
     private var muted: Color { PanelStyle.secondary(mode) }
     private var accent: Color { SessionStatus.running.ink(mode) }
@@ -57,19 +58,19 @@ public struct SessionPopoverView: View {
 
     private var header: some View {
         HStack(spacing: 3) {
-            Text("会话")
+            Text(language[.sessions])
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(ink)
                 .fixedSize()
-            Text(store.notice ?? store.activeSummaryText)
+            Text(store.notice.map { language[$0] } ?? store.activeSummaryText)
                 .font(.system(size: 11.5))
                 .foregroundStyle(muted)
                 .lineLimit(1)
                 .padding(.leading, 6)
                 .minimumScaleFactor(0.90)
             Spacer(minLength: 0)
-            PanelButton(symbol: "arrow.clockwise", label: "刷新会话", action: store.refreshNow)
-            PanelButton(symbol: isPinned ? "pin.fill" : "pin", label: isPinned ? "取消固定" : "固定展开",
+            PanelButton(symbol: "arrow.clockwise", label: language[.refresh], action: store.refreshNow)
+            PanelButton(symbol: isPinned ? "pin.fill" : "pin", label: isPinned ? language[.unpin] : language[.pin],
                         selected: isPinned) { isPinned.toggle() }
             menu
         }
@@ -82,23 +83,30 @@ public struct SessionPopoverView: View {
     private var menu: some View {
         Menu {
             if store.unreadCount > 0 {
-                Button("全部标为已读（\(store.unreadCount)）") { store.markAllAsRead() }
+                Button(language[.markAllRead(store.unreadCount)]) { store.markAllAsRead() }
             }
             if !store.hiddenSessionIds.isEmpty {
-                Button(store.showHiddenSessions ? "收起已隐藏会话" : "显示已隐藏会话（\(store.hiddenSessionIds.count)）") {
-                    store.showHiddenSessions.toggle()
-                }
-                Button("恢复全部已隐藏会话") { store.unhideAllSessions() }
+                Toggle(language[.showHidden(store.hiddenSessionIds.count)], isOn: $store.showHiddenSessions)
+                Button(language[.restoreAll]) { store.unhideAllSessions() }
                 Divider()
             }
-            Toggle("悬停预览最近活动", isOn: $store.showActivityOnHover)
-            Toggle("使用辅助功能", isOn: Binding(get: { store.useAccessibility }, set: store.setAccessibilityEnabled))
-            if store.useAccessibility && !store.accessibilityTrusted {
-                Button("授权辅助功能…") { AXSidebarNavigator.requestAccessibilityPermission() }
+            Menu(language[.language]) {
+                Picker(language[.language], selection: $store.languageChoice) {
+                    ForEach(LanguageChoice.allCases, id: \.self) { choice in
+                        Text(choice.name(in: language)).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.inline)
             }
-            Button("重置悬浮球位置", action: onResetPosition)
+            Toggle(language[.preview], isOn: $store.showActivityOnHover)
+            Toggle(language[.accessibility], isOn: Binding(get: { store.useAccessibility }, set: store.setAccessibilityEnabled))
+            if store.useAccessibility && !store.accessibilityTrusted {
+                Button(language[.grantAccessibility]) { AXSidebarNavigator.requestAccessibilityPermission() }
+            }
+            Button(language[.resetPosition], action: onResetPosition)
             Divider()
-            Button("退出 SessionOrb", action: onQuit)
+            Button(language[.quit], action: onQuit)
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
@@ -110,8 +118,8 @@ public struct SessionPopoverView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: 26, height: 26)
-        .help("更多操作")
-        .accessibilityLabel("更多操作")
+        .help(language[.more])
+        .accessibilityLabel(language[.more])
         .onHover { menuHovered = $0 }
     }
 
@@ -123,7 +131,7 @@ public struct SessionPopoverView: View {
                 Button {
                     store.selectedFilter = filter
                 } label: {
-                    Text(filter.rawValue)
+                    Text(filter.title(in: language))
                         .font(.system(size: 12, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? accent : (hoveredFilter == filter ? ink : muted))
                         .lineLimit(1)
@@ -154,9 +162,9 @@ public struct SessionPopoverView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "accessibility")
-                Text(store.selectedFilter == .antigravity ? "授权后可识别远程会话并精确跳转" : "授权后可在 DSH 中定位到指定会话")
+                Text(store.selectedFilter == .antigravity ? language[.seeRemote] : language[.locateDSH])
                 Spacer()
-                Text("去授权").fontWeight(.medium)
+                Text(language[.grant]).fontWeight(.medium)
                 Image(systemName: "chevron.right").font(.system(size: 9))
             }
             .font(.system(size: 11.5))
@@ -204,16 +212,16 @@ public struct SessionPopoverView: View {
     }
 
     private var emptyText: String {
-        if !store.hasLoaded { return "正在读取本地会话…" }
-        if store.selectedFilter == .active { return "暂无进行中的会话" }
-        if let source = store.selectedFilter.source { return "最近没有 \(source.displayName) 会话" }
-        return "暂无近期会话"
+        if !store.hasLoaded { return language[.loading] }
+        if store.selectedFilter == .active { return language[.noActive] }
+        if let source = store.selectedFilter.source { return language[.noSessions(source.displayName)] }
+        return language[.noRecent]
     }
 
     private func row(_ session: AgentSession, nested: Bool, now: Date) -> some View {
         let hidden = store.isHidden(session)
         return SessionRowView(
-            session: session, nested: nested, isHidden: hidden, now: now,
+            session: session, language: language, nested: nested, isHidden: hidden, now: now,
             canJump: session.source == .codex || store.canUseAccessibility,
             previewEnabled: store.showActivityOnHover,
             onActivityHover: { onActivityHover(session, $0) },

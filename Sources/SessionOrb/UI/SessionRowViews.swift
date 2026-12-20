@@ -26,6 +26,7 @@ extension SessionStatus {
 
 struct SessionRowView: View {
     let session: AgentSession
+    let language: AppLanguage
     let nested: Bool
     let isHidden: Bool
     let now: Date
@@ -43,29 +44,37 @@ struct SessionRowView: View {
     private var status: SessionStatus { session.status }
     private var muted: Color { PanelStyle.secondary(mode) }
     private var showActions: Bool { hovered || isHidden }
-    private var visibleDetail: String? {
+    private var visibleDetail: OrbText? {
         // Codex can attach reasoning summary fragments to progress notifications.
         if session.source == .codex && status == .running { return nil }
         return session.detail
     }
     private var metadata: String {
         var parts: [String] = []
-        if session.isRemote { parts.append(session.remoteHostLabel ?? "远程") }
-        if let project = session.subtitle, !project.isEmpty, project != session.title, project != parts.first {
+        if session.isRemote { parts.append(session.remoteHostLabel ?? language[.remote]) }
+        if let project = session.displaySubtitle(in: language), !project.isEmpty, project != session.title, project != parts.first {
             parts.append(project)
         }
         if parts.isEmpty { parts.append(session.source.displayName) }
         if status.isActive, let detail = visibleDetail,
-           !["运行中", "执行中", "远程运行中", "远程活跃中", "等待你的确认", "等待确认", "思考中"].contains(detail) {
-            parts.append(detail)
+           ![.running, .remoteRunning, .waitApproval, .thinking].contains(detail) {
+            parts.append(language[detail])
         }
         return parts.joined(separator: "  ·  ")
     }
 
     private var helpText: String {
-        let action = canJump ? "打开会话" : "打开 \(session.source.displayName)（精确跳转需辅助功能）"
-        return [action, session.title, visibleDetail].compactMap { $0 }.joined(separator: "\n")
+        let action = language[canJump ? .openSession : .openAppHint(session.source.displayName)]
+        return [action, session.displayTitle(in: language), visibleDetail.map { language[$0] }].compactMap { $0 }.joined(separator: "\n")
     }
+
+    private var spokenLabel: String {
+        let fields = [nested ? language[.sideChat] : nil, session.source.displayName, session.displayTitle(in: language),
+                      language[status.label], session.relativeTime(at: now, in: language)]
+        return fields.compactMap { $0 }.joined(separator: language.separator)
+    }
+
+    private var statusWidth: CGFloat { language == .english ? 68 : 60 }
 
     var body: some View {
         Button(action: onTap) {
@@ -78,7 +87,7 @@ struct SessionRowView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(session.title)
+                    Text(session.displayTitle(in: language))
                         .font(.system(size: nested ? 12.5 : 13.5, weight: status == .unread ? .semibold : .medium))
                         .foregroundStyle(nested ? PanelStyle.text(mode).opacity(0.90) : PanelStyle.text(mode))
                         .lineLimit(1)
@@ -111,12 +120,12 @@ struct SessionRowView: View {
         }
         .buttonStyle(.plain)
         .opacity(isHidden ? 0.55 : 1)
-        .accessibilityLabel("\(nested ? "子会话，" : "")\(session.source.displayName)，\(session.title)，\(status.label)，\(session.relativeTime(at: now))")
+        .accessibilityLabel(spokenLabel)
         .help(previewEnabled ? "" : helpText)
         .overlay(alignment: nested ? .trailing : .bottomTrailing) {
             if showActions {
                 quickActions
-                    .padding(.trailing, nested ? 78 : 6)
+                    .padding(.trailing, nested ? statusWidth + 18 : 6)
                     .padding(.bottom, nested ? 0 : 3)
             }
         }
@@ -132,9 +141,9 @@ struct SessionRowView: View {
         .onDisappear { if hovered { onActivityHover(false) } }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: hovered)
         .contextMenu {
-            Button(canJump ? "打开会话" : "打开应用", action: onTap)
-            if status == .unread { Button("标为已读", action: onMarkAsRead) }
-            Button(isHidden ? "恢复显示" : "隐藏会话", action: onToggleHide)
+            Button(canJump ? language[.openSession] : language[.openApp], action: onTap)
+            if status == .unread { Button(language[.markRead], action: onMarkAsRead) }
+            Button(isHidden ? language[.restore] : language[.hide], action: onToggleHide)
         }
     }
 
@@ -143,17 +152,17 @@ struct SessionRowView: View {
             Image(systemName: status.symbol)
                 .font(.system(size: 10.5, weight: .semibold))
                 .frame(width: 13)
-            Text(status.label)
+            Text(language[status.label])
                 .font(.system(size: 11.5, weight: status.needsAttention ? .semibold : .regular))
         }
         .foregroundStyle(status.ink(mode))
         .lineLimit(1)
         .fixedSize()
-        .frame(width: 60, alignment: .trailing)
+        .frame(width: statusWidth, alignment: .trailing)
     }
 
     private var timeLabel: some View {
-        Text(session.relativeTime(at: now))
+        Text(session.relativeTime(at: now, in: language))
             .font(.system(size: 10.5))
             .foregroundStyle(muted)
             .lineLimit(1)
@@ -164,10 +173,10 @@ struct SessionRowView: View {
     private var quickActions: some View {
         HStack(spacing: 2) {
             if session.status == .unread {
-                PanelButton(symbol: "checkmark.circle", label: "标为已读", size: 21, action: onMarkAsRead)
+                PanelButton(symbol: "checkmark.circle", label: language[.markRead], size: 21, action: onMarkAsRead)
             }
             PanelButton(symbol: isHidden ? "eye" : "eye.slash",
-                        label: isHidden ? "恢复显示" : "隐藏会话", size: 21, action: onToggleHide)
+                        label: isHidden ? language[.restore] : language[.hide], size: 21, action: onToggleHide)
         }
     }
 

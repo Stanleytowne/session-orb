@@ -205,6 +205,9 @@ public final class FloatingWindowManager: ObservableObject {
                 self.scheduleClosePopover()
             }
             .store(in: &cancellables)
+        store.$language.dropFirst()
+            .sink { [weak self] _ in self?.activityPreview.dismiss() }
+            .store(in: &cancellables)
         store.$selectedFilter.dropFirst()
             .sink { [weak self] _ in self?.activityPreview.dismiss() }
             .store(in: &cancellables)
@@ -309,12 +312,12 @@ public final class FloatingWindowManager: ObservableObject {
                     case .openedTarget:
                         self.store.markAsRead(session)
                     case .activatedApp:
-                        self.store.showNotice("已打开应用，定位会话需辅助功能")
+                        self.store.showNotice(.activated)
                     case .notFound:
-                        self.store.showNotice("未找到对应会话，已保留原状态")
+                        self.store.showNotice(.notFound)
                         return
                     case .unavailable:
-                        self.store.showNotice("未找到可打开此会话的应用")
+                        self.store.showNotice(.unavailable)
                         return
                     }
                     if !self.isPinned { self.hidePopover(immediate: true) }

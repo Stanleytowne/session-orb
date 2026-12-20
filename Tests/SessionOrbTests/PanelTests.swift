@@ -19,6 +19,7 @@ final class PanelTests: XCTestCase {
         for i in 0..<20 {
             let steps = [ActivityStep(.progress, "Step \(i)")]
             let window = preview.present(row, activity: .init(origin: .transcript, steps: steps),
+                                         language: i.isMultiple(of: 2) ? .english : .chinese,
                                          anchor: orb.midY, parent: parent, orb: orb, screen: screen)
             if let first { XCTAssertTrue(window === first) } else { first = window }
             XCTAssertTrue(window.ignoresMouseEvents)

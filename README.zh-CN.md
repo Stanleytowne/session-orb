@@ -9,8 +9,9 @@
 </p>
 
 <p align="center">
+  <strong><a href="https://github.com/Stanleytowne/session-orb/releases/latest/download/SessionOrb.dmg">下载 macOS 版（.dmg）</a></strong> ·
+  <a href="#快速开始">安装说明</a> ·
   <a href="README.md">English</a> ·
-  <a href="#快速开始">快速开始</a> ·
   <a href="#客户端与权限">客户端与权限</a>
 </p>
 
@@ -40,7 +41,20 @@
 
 ## 快速开始
 
-需要 **macOS 14 或更新版本**，以及带 **Swift 5.9+** 的 Xcode 或命令行工具。应用使用 SwiftUI、AppKit 和系统 SQLite，无需下载 Swift 包依赖。
+**macOS 14 或更新版本 · 兼容 Apple 芯片和 Intel Mac · 无需编译**
+
+1. [下载 SessionOrb.dmg](https://github.com/Stanleytowne/session-orb/releases/latest/download/SessionOrb.dmg)，双击打开磁盘镜像。
+2. 将 **SessionOrb** 拖入「应用程序」。如果是更新，请先退出旧版。
+3. 在「应用程序」里打开 **SessionOrb**，将指针移到桌面右侧的悬浮球上。找不到时，点击菜单栏里的 SessionOrb 图标，选择 **重置悬浮球位置**。
+
+**首次打开**时，macOS 可能提示无法验证开发者。当前版本使用临时签名，尚未经过 Apple 公证。请先核对[发布记录](https://github.com/Stanleytowne/session-orb/releases/latest)和 [SHA-256 校验值](https://github.com/Stanleytowne/session-orb/releases/latest/download/SessionOrb.dmg.sha256)。确认信任下载来源后，可参照 [Apple 官方说明](https://support.apple.com/zh-cn/102445)，在「系统设置 → 隐私与安全性」中选择「仍要打开」。
+
+**切换语言**可以在会话面板的「… → 语言」或菜单栏的「SessionOrb → 语言」中完成。支持「跟随系统」「简体中文」和「English」。切换后立即生效，重启后保留。会话标题、文件名和 Agent 回复保留原文。
+
+<details>
+<summary>从源码构建</summary>
+
+需要带 Swift 5.9+ 的 Xcode 或命令行工具。应用使用 SwiftUI、AppKit 和系统 SQLite，无需下载 Swift 包依赖。
 
 ```bash
 git clone https://github.com/Stanleytowne/session-orb.git
@@ -49,7 +63,7 @@ cd session-orb
 open dist/SessionOrb.app
 ```
 
-首次启动后，悬浮球会出现在桌面右侧。找不到时，点击菜单栏里的 SessionOrb 图标，选择 **重置悬浮球位置**。可以将应用拖到「应用程序」目录，更新时请先退出旧版本。
+</details>
 
 ## 客户端与权限
 

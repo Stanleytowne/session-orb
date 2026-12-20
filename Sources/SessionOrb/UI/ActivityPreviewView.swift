@@ -4,6 +4,7 @@ struct ActivityPreviewView: View {
     let session: AgentSession
     let activity: SessionActivity
     let width: CGFloat
+    let language: AppLanguage
     @Environment(\.colorScheme) private var mode
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -12,19 +13,19 @@ struct ActivityPreviewView: View {
     private var surface: Color { PanelStyle.surface(mode) }
     private var title: String {
         switch activity.origin {
-        case .transcript: return "最近活动"
-        case .summary: return "会话摘要"
-        case .status: return "状态记录"
+        case .transcript: return language[.activity]
+        case .summary: return language[.summary]
+        case .status: return language[.history]
         }
     }
 
     private var limitation: String? {
         switch activity.origin {
         case .transcript: return nil
-        case .summary: return "当前仅能读取 DSH 的本地摘要。"
+        case .summary: return language[.summaryOnly]
         case .status:
-            if session.isRemote { return "这台 Mac 上没有远程会话的详细步骤。" }
-            return activity.steps.isEmpty ? "暂时没有可读取的活动记录。" : "仅显示状态变化，暂无详细步骤。"
+            if session.isRemote { return language[.remoteOnly] }
+            return activity.steps.isEmpty ? language[.noSteps] : language[.statusOnly]
         }
     }
 
@@ -35,13 +36,15 @@ struct ActivityPreviewView: View {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 11.5, weight: .medium))
                 Text(title).font(.system(size: 12, weight: .medium))
-                Spacer()
-                Text(session.status.label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(session.status.ink(mode))
+                Spacer(minLength: 0)
+                if language == .chinese || width >= 225 {
+                    Text(language[session.status.label])
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(session.status.ink(mode))
+                }
             }
             .foregroundStyle(muted)
-            Text(session.title)
+            Text(session.displayTitle(in: language))
                 .font(.system(size: 14, weight: .semibold))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -100,7 +103,7 @@ struct ActivityPreviewView: View {
                 .frame(width: 20, height: 20)
                 .background(Circle().fill(surface).frame(width: 24, height: 24))
                 .overlay(Circle().fill(tint.opacity(0.10)))
-            Text(step.text)
+            Text(language[step.text])
                 .font(.system(size: 12.5, weight: latest ? .medium : .regular))
                 .foregroundStyle(ink.opacity(latest ? 1 : 0.86))
                 .lineSpacing(2)

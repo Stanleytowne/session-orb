@@ -24,7 +24,7 @@ final class ActivityTests: XCTestCase {
             """
         let steps = ActivityParser.parse(Data(lines.utf8), source: .codex)
         XCTAssertEqual(steps.map(\.kind), [.start,.progress,.test,.reply])
-        XCTAssertEqual(steps.map(\.text), ["开始处理本轮任务","正在检查搜索界面","运行测试","测试通过。"])
+        XCTAssertEqual(steps.map(\.text.chinese), ["开始处理本轮任务","正在检查搜索界面","运行测试","测试通过。"])
         XCTAssertNotNil(steps.first?.time)
         XCTAssertEqual(steps[2].time?.timeIntervalSince1970, 1797736301)
     }
@@ -39,8 +39,8 @@ final class ActivityTests: XCTestCase {
             """
         let steps = ActivityParser.parse(Data(lines.utf8), source: .antigravity)
         XCTAssertEqual(steps.map(\.kind), [.start,.read,.edit,.question])
-        XCTAssertEqual(steps[1].text, "读取 Panel.swift")
-        XCTAssertFalse(steps.contains { $0.text.contains("secret") })
+        XCTAssertEqual(steps[1].text.chinese, "读取 Panel.swift")
+        XCTAssertFalse(steps.contains { $0.text.chinese.contains("secret") || $0.text.english.contains("secret") })
     }
 
     func testCodexCoalescesToolLifecycleAndRecognizesDesktopActions() {
@@ -54,14 +54,14 @@ final class ActivityTests: XCTestCase {
             {"payload":{"type":"item_completed","item":{"id":"js2","type":"McpToolCall","server":"other","tool":"read_thread","arguments":{"title":"private data"}}}}
             """
         let steps = ActivityParser.parse(Data(lines.utf8), source: .codex)
-        XCTAssertEqual(steps.map(\.text), ["命令未成功执行", "搜索网页", "检查深色主题", "查看会话记录"])
+        XCTAssertEqual(steps.map(\.text.chinese), ["命令未成功执行", "搜索网页", "检查深色主题", "查看会话记录"])
     }
 
     func testOpenDeepSeekTurnDoesNotReplayPreviousOutput() {
         let json = """
             {"record":{"rows":{"approvalState":{"val":{"turnOpen":true}},"turnOutline":{"val":{"turns":[{"response":"old answer"}]}},"todos":{"val":[{"content":"检查投影","status":"in_progress"}]}}}}
             """
-        XCTAssertEqual(ActivityParser.projection(Data(json.utf8)).map(\.text), ["检查投影"])
+        XCTAssertEqual(ActivityParser.projection(Data(json.utf8)).map(\.text.chinese), ["检查投影"])
     }
 
     func testDeepSeekZstdAndFallback() throws {
@@ -73,7 +73,7 @@ final class ActivityTests: XCTestCase {
         let session = try XCTUnwrap(adapter.fetchSessions().first)
         let fallback = ActivityReader(zstd: nil).read(session)
         XCTAssertEqual(fallback.origin, .summary)
-        XCTAssertEqual(fallback.steps.map(\.text), ["已更新索引"])
+        XCTAssertEqual(fallback.steps.map(\.text.chinese), ["已更新索引"])
         XCTAssertEqual(projection.lastPathComponent, "d1.json")
         let log = """
             {"type":"turn/start","time":1797736301000,"data":{"turn":1}}
@@ -81,7 +81,7 @@ final class ActivityTests: XCTestCase {
             {"type":"assistant/message","time":1797736303000,"data":{"message":{"role":"assistant","content":[{"type":"reasoning","text":"private"},{"type":"text","text":"已验证索引。"}]}}}
             """
         let expected = ActivityParser.parse(Data(log.utf8), source: .deepseekHarness)
-        XCTAssertEqual(expected.map(\.text), ["开始处理本轮任务","读取 Index.swift","已验证索引。"])
+        XCTAssertEqual(expected.map(\.text.chinese), ["开始处理本轮任务","读取 Index.swift","已验证索引。"])
         guard let zstd = ActivityReader.installedZstd else { return }
         let plain = try files.write(log, to: "stream.jsonl")
         let compressed = try files.url("sessions/test/d1/session.v4.jsonl.zstd")
@@ -105,7 +105,7 @@ final class ActivityTests: XCTestCase {
         let file = try files.write(text, to: "log.jsonl")
         session.activitySource = .codex(file)
         let initial = reader.read(session)
-        XCTAssertEqual(initial.steps.map(\.text), (4...8).map { "step \($0)" })
+        XCTAssertEqual(initial.steps.map(\.text.chinese), (4...8).map { "step \($0)" })
         XCTAssertEqual(reader.read(session), initial)
         try #"{"payload":{"type":"turn_aborted"}}"#.write(to: file, atomically: true, encoding: .utf8)
         XCTAssertEqual(reader.read(session).steps.map(\.kind), [.stopped])
@@ -124,7 +124,7 @@ final class ActivityTests: XCTestCase {
         let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T01:05:00Z"))
         row.activitySource = .codex(log)
         row.status = .done
-        XCTAssertEqual(reader.read(row).steps.last?.text, "Previous result")
+        XCTAssertEqual(reader.read(row).steps.last?.text.chinese, "Previous result")
         row.status = .running
         row.recentActivity = [ActivityStep(.start, "开始处理本轮任务", at)]
         XCTAssertEqual(reader.read(row), SessionActivity(origin: .status, steps: row.recentActivity))
@@ -136,7 +136,7 @@ final class ActivityTests: XCTestCase {
             """, to: "rollout.jsonl")
         let current = reader.read(row)
         XCTAssertEqual(current.origin, .transcript)
-        XCTAssertEqual(current.steps.last?.text, "Checking layout")
+        XCTAssertEqual(current.steps.last?.text.chinese, "Checking layout")
         row.status = .waitingApproval
         row.recentActivity.append(.status(.waitingApproval, at: at.addingTimeInterval(5)))
         XCTAssertEqual(reader.read(row).steps.map(\.kind), [.start, .progress, .question])

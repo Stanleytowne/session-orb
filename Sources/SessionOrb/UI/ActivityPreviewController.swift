@@ -79,9 +79,9 @@ final class ActivityPreviewController {
                 if let side = row.sideChats.first(where: { $0.id == id }) { return side }
             }
             return nil
-        }, render: { [weak self, weak parent] session, activity in
-            guard let self, let parent, let screen = parent.screen else { return }
-            self.present(session, activity: activity, anchor: anchorY, parent: parent.frame,
+        }, render: { [weak self, weak parent, weak store] session, activity in
+            guard let self, let parent, let store, let screen = parent.screen else { return }
+            self.present(session, activity: activity, language: store.language, anchor: anchorY, parent: parent.frame,
                          orb: orb, screen: screen.visibleFrame)
         }, onEnd: { [weak self] in self?.dismiss() })
     }
@@ -110,10 +110,10 @@ final class ActivityPreviewController {
     }
 
     @discardableResult
-    func present(_ item: AgentSession, activity: SessionActivity, anchor: CGFloat,
+    func present(_ item: AgentSession, activity: SessionActivity, language: AppLanguage, anchor: CGFloat,
                  parent: CGRect, orb: CGRect, screen: CGRect) -> NSPanel {
         let layout = Self.placement(parent: parent, orb: orb, screen: screen)
-        let content = ActivityPreviewView(session: item, activity: activity, width: layout.width)
+        let content = ActivityPreviewView(session: item, activity: activity, width: layout.width, language: language)
         let hosting = NSHostingView(rootView: content)
         let size = NSSize(width: layout.width, height: ceil(hosting.fittingSize.height))
         let y = min(max(anchor - size.height / 2, screen.minY + 8), screen.maxY - size.height - 8)

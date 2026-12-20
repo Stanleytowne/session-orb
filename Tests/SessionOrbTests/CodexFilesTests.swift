@@ -60,9 +60,9 @@ final class CodexFilesTests: XCTestCase {
         let split = try XCTUnwrap(line.range(of: "检查")).lowerBound
         let i = line[..<split].utf8.count + 1
         try writer.write(contentsOf: Data(line.utf8.prefix(i)))
-        XCTAssertEqual(state()?.detail, "思考中")
+        XCTAssertEqual(state()?.detail?.chinese, "思考中")
         try writer.write(contentsOf: Data(line.utf8.dropFirst(i)))
-        XCTAssertEqual(state()?.detail, "检查排版")
+        XCTAssertEqual(state()?.detail?.chinese, "检查排版")
         try writer.write(contentsOf: Data(wait.utf8))
         XCTAssertEqual(state()?.status, .waitingApproval)
         try writer.write(contentsOf: Data(complete.utf8))

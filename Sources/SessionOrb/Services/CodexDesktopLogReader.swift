@@ -5,7 +5,7 @@ public struct CodexLogEvent: Equatable {
     public enum Kind: Equatable {
         case turnStarted
         case reasoningProgress(detail: String?)
-        case waitingForUser(detail: String)
+        case waitingForUser(detail: OrbText)
         case turnCompleted
         case turnInterrupted
     }
@@ -23,11 +23,11 @@ public struct CodexLogEvent: Equatable {
 
 public struct CodexLiveThreadState: Equatable {
     public let status: SessionStatus
-    public let detail: String?
+    public let detail: OrbText?
     public let lastEventAt: Date
     var expired = false
 
-    public init(status: SessionStatus, detail: String?, lastEventAt: Date) {
+    public init(status: SessionStatus, detail: OrbText?, lastEventAt: Date) {
         self.status = status
         self.detail = detail
         self.lastEventAt = lastEventAt
@@ -98,11 +98,11 @@ public final class CodexDesktopLogReader {
         let visible = events.compactMap { event -> (String, ActivityStep)? in
             let step: ActivityStep
             switch event.kind {
-            case .turnStarted: step = ActivityStep(.start, "开始处理本轮任务", event.timestamp)
+            case .turnStarted: step = ActivityStep(.start, .turnStarted, event.timestamp)
             case .reasoningProgress: return nil
             case .waitingForUser(let detail): step = ActivityStep(.question, detail, event.timestamp)
-            case .turnCompleted: step = ActivityStep(.done, "本轮任务已完成", event.timestamp)
-            case .turnInterrupted: step = ActivityStep(.stopped, "已停止本轮任务", event.timestamp)
+            case .turnCompleted: step = ActivityStep(.done, .turnCompleted, event.timestamp)
+            case .turnInterrupted: step = ActivityStep(.stopped, .turnStopped, event.timestamp)
             }
             return (event.threadId, step)
         }
@@ -265,11 +265,11 @@ public final class CodexDesktopLogReader {
                     }
                 } else if line.contains("kind=question") {
                     if let tid = extractUUID(after: "conversationId=", in: line) {
-                        events.append(CodexLogEvent(timestamp: ts, threadId: tid, kind: .waitingForUser(detail: "等待你的回答")))
+                        events.append(CodexLogEvent(timestamp: ts, threadId: tid, kind: .waitingForUser(detail: .waitAnswer)))
                     }
                 } else if line.contains("kind=approval") || line.contains("kind=permission") {
                     if let tid = extractUUID(after: "conversationId=", in: line) {
-                        events.append(CodexLogEvent(timestamp: ts, threadId: tid, kind: .waitingForUser(detail: "等待你的确认")))
+                        events.append(CodexLogEvent(timestamp: ts, threadId: tid, kind: .waitingForUser(detail: .waitApproval)))
                     }
                 }
             }
@@ -293,17 +293,17 @@ public final class CodexDesktopLogReader {
             case .turnStarted:
                 stateByThread[event.threadId] = CodexLiveThreadState(
                     status: .running,
-                    detail: "思考中",
+                    detail: .thinking,
                     lastEventAt: event.timestamp
                 )
             case .reasoningProgress(let detail):
-                let resolvedDetail: String?
+                let resolvedDetail: OrbText?
                 if let detail, !detail.isEmpty {
-                    resolvedDetail = detail
+                    resolvedDetail = OrbText(verbatim: detail)
                 } else if prev?.status == .running, let prevDetail = prev?.detail {
                     resolvedDetail = prevDetail
                 } else {
-                    resolvedDetail = "思考中"
+                    resolvedDetail = .thinking
                 }
                 stateByThread[event.threadId] = CodexLiveThreadState(
                     status: .running,
@@ -325,7 +325,7 @@ public final class CodexDesktopLogReader {
             case .turnInterrupted:
                 stateByThread[event.threadId] = CodexLiveThreadState(
                     status: .done,
-                    detail: "已中止",
+                    detail: .interrupted,
                     lastEventAt: event.timestamp
                 )
             }
