@@ -149,6 +149,8 @@ Only explicit questions, permission prompts, sandbox requests and worker request
 
 The script checks live `claude` processes and `~/.claude/sessions/*.json` every two seconds. It sends only a session ID, a short ID-based label and status to the local event service. Rows appear as **Agent**. This requires a Claude Code version that writes these registry files. Run the reporter tests with `python3 -B -m unittest discover -s hooks`.
 
+Click a Claude row to focus its iTerm2 pane. SessionOrb verifies the UUID, foreground process, UTC start stamp and terminal device against a unique local pane using iTerm2’s bundled `it2` CLI. This requires iTerm2 in /Applications with its API available and a registry entry containing `procStart`. If the pane is missing, ambiguous, remote or managed by tmux, the jump stops. Other custom reporters retain their usual Terminal behavior.
+
 </details>
 
 ## Development

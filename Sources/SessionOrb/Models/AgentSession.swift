@@ -82,6 +82,7 @@ public enum JumpTarget: Equatable, Hashable, Codable {
     case antigravitySideChat(parentId: String, parentTitle: String, sideId: String, sideTitle: String, workspacePath: String?)
     case deepseekHarnessSession(id: String, title: String, workspacePath: String?)
     case url(String)
+    case claudeSession(UUID?)
     case bundleIdentifier(String, windowHint: String?)
 }
 

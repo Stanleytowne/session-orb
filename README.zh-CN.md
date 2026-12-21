@@ -149,6 +149,8 @@ HTTP 服务只监听 `127.0.0.1:47821`。`GET /health` 返回 `{"ok":true}`。`P
 
 脚本每两秒检查一次本机的 `claude` 进程和 `~/.claude/sessions/*.json`，仅向本机事件服务发送会话 ID、由 ID 生成的简短标签和状态。会话显示为 **Agent**。此功能需要 Claude Code 版本支持写入这些状态文件。运行 `python3 -B -m unittest discover -s hooks` 可测试脚本。
 
+点击 Claude 会话可定位到对应的 iTerm2 窗格。SessionOrb 会校验会话 UUID、前台进程、启动时间和终端设备号，再用 iTerm2 自带的 `it2` 查找唯一匹配的本地窗格。需要 iTerm2 安装在 /Applications 且 API 可用，会话文件须包含 `procStart`。找不到唯一匹配、远程会话或 tmux 窗格时停止跳转。其他自定义来源保留原有的系统终端行为。
+
 </details>
 
 ## 开发

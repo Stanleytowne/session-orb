@@ -83,12 +83,17 @@ class ClaudeSessionTests(unittest.TestCase):
     @patch.object(reporter.http.client, "HTTPConnection")
     @patch.object(reporter.subprocess, "run")
     def test_registry_to_loopback_only_sends_status_metadata(self, ps, connection):
-        ps.return_value.stdout = "10 claude\n11 unrelated\n12 claude\n"
+        stamp = "Mon Jan  1 00:00:00 2024"
+        ps.return_value.stdout = (
+            f"10 10 10 {stamp} claude\n11 11 11 {stamp} unrelated\n12 12 12 {stamp} claude\n"
+            f"13 13 13 {stamp} claude\n14 14 15 {stamp} claude\n"
+        )
         connection.return_value.getresponse.return_value.status = 200
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            for pid in (10, 11):
+            for pid in (10, 11, 13, 14):
                 row = dict(DIALOG, waitingFor="input needed", pid=pid, sessionId=str(UUID(int=pid)), name="private title")
+                row["procStart"] = "older process" if pid == 13 else stamp
                 (root / f"{pid}.json").write_text(json.dumps(row))
             (root / "12.json").write_text("{")
             reporter.poll(reporter.sessions(root), {}, 0)

@@ -3,6 +3,7 @@
 import argparse
 import http.client
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -15,17 +16,21 @@ def sessions(directory):
     if not pids:
         return
     result = subprocess.run(
-        ["/bin/ps", "-p", ",".join(pids), "-o", "pid=,comm="],
+        ["/bin/ps", "-p", ",".join(pids), "-o", "pid=,pgid=,tpgid=,lstart=,comm="],
+        env=dict(os.environ, TZ="UTC", LC_ALL="C"),
         capture_output=True, text=True, errors="replace",
     )
     for line in result.stdout.splitlines():
-        fields = line.split(None, 1)
-        if len(fields) != 2 or Path(fields[1]).name != "claude":
+        fields = line.split(None, 8)
+        if len(fields) != 9 or fields[1] != fields[2] or Path(fields[8]).name != "claude":
             continue
         pid = int(fields[0])
         try:
             row = json.loads((directory / f"{pid}.json").read_bytes())
             if isinstance(row, dict) and row.get("pid") == pid:
+                stamp = row.get("procStart")
+                if stamp is not None and str(stamp).split() != fields[3:8]:
+                    continue
                 yield UUID(str(row.get("sessionId"))), row
         except (OSError, ValueError):
             # The process may have exited or be replacing its registry entry.
