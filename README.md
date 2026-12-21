@@ -140,6 +140,21 @@ The [Antigravity reporter](hooks/antigravity_hook.sh) needs Bash and Python 3. U
 
 </details>
 
+<details>
+<summary>Optional Claude Code session reporter</summary>
+
+Run `python3 -I hooks/claude_sessions.py --list` to find a local Claude Code session UUID. If a persistent `dialog open` would cause a false approval badge, replace the example UUID below with that session's ID.
+
+```bash
+python3 -I hooks/claude_sessions.py --ignore-dialog 00000000-0000-4000-8000-000000000001
+```
+
+Repeat the flag for additional sessions. Permission prompts, questions and other wait reasons still trigger the badge. A muted dialog sends one idle event to clear any previous badge. Stop the reporter with Ctrl+C.
+
+The script checks live `claude` processes and `~/.claude/sessions/*.json` every two seconds. It sends only a session ID, a short ID-based label and status to the local event service. Rows appear as **Agent**. This requires a Claude Code version that writes these registry files. Run the reporter tests with `python3 -B -m unittest discover -s hooks`.
+
+</details>
+
 ## Development
 
 Run `swift test` for the fixture suite. See the [contributing guide](CONTRIBUTING.md) for optional local checks and adapter development.
