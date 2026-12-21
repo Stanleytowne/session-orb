@@ -94,6 +94,7 @@ struct SessionEvents {
             let source = payload.sessionSource
             let workspace = payload.workspace.map { URL(fileURLWithPath: $0).lastPathComponent }
             let title = AgentSession.cleanTitle(payload.title ?? "", fallback: workspace ?? "")
+            let remote = payload.hostId.map { !$0.isEmpty && $0 != "local" } ?? false
             let target: JumpTarget
             switch source {
             case .codex:
@@ -103,9 +104,15 @@ struct SessionEvents {
             case .deepseekHarness:
                 target = .deepseekHarnessSession(id: payload.sessionId, title: title, workspacePath: payload.workspace)
             case .custom:
-                target = .bundleIdentifier("com.apple.Terminal", windowHint: workspace)
+                if payload.source.lowercased() == "claude" {
+                    let prefix = "claude-"
+                    let raw = payload.sessionId
+                    let id = raw.hasPrefix(prefix) ? UUID(uuidString: String(raw.dropFirst(prefix.count))) : nil
+                    target = .claudeSession(remote ? nil : id)
+                } else {
+                    target = .bundleIdentifier("com.apple.Terminal", windowHint: workspace)
+                }
             }
-            let remote = payload.hostId.map { !$0.isEmpty && $0 != "local" } ?? false
             var session = AgentSession(
                 id: key, rawId: payload.sessionId, source: source, title: title,
                 subtitle: workspace, workspace: payload.workspace, status: event.status,

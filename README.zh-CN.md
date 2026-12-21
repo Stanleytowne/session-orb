@@ -140,6 +140,19 @@ HTTP 服务只监听 `127.0.0.1:47821`。`GET /health` 返回 `{"ok":true}`。`P
 
 </details>
 
+<details>
+<summary>可选的 Claude Code 会话上报脚本</summary>
+
+运行 `python3 -I hooks/claude_sessions.py` 启动上报，按 Ctrl+C 停止。所有现有和新建会话自动使用同一规则。
+
+只有明确提问、权限申请、沙盒授权和任务确认会触发「待确认」。普通对话框、后台等待及原因缺失或未知的等待只发送一次空闲事件，清除旧提醒且不会误报完成。执行中的任务仍显示「运行中」。如 Claude Code 增加新的交互原因，可用 `--list` 查看并将其加入 `HUMAN_WAITS`。
+
+脚本每两秒检查一次本机的 `claude` 进程和 `~/.claude/sessions/*.json`，仅向本机事件服务发送会话 ID、由 ID 生成的简短标签和状态。会话显示为 **Agent**。此功能需要 Claude Code 版本支持写入这些状态文件。运行 `python3 -B -m unittest discover -s hooks` 可测试脚本。
+
+点击 Claude 会话可定位到对应的 iTerm2 窗格。SessionOrb 会校验会话 UUID、前台进程、启动时间和终端设备号，再用 iTerm2 自带的 `it2` 查找唯一匹配的本地窗格。需要 iTerm2 安装在 /Applications 且 API 可用，会话文件须包含 `procStart`。找不到唯一匹配、远程会话或 tmux 窗格时停止跳转。其他自定义来源保留原有的系统终端行为。
+
+</details>
+
 ## 开发
 
 运行 `swift test` 执行模拟数据测试。可选的本机检查和客户端适配方法见[贡献指南](CONTRIBUTING.md)。

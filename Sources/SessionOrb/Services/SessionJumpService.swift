@@ -7,6 +7,7 @@ public final class SessionJumpService {
     private var requestID = UUID()
 
     enum Route: Equatable {
+        case claudeSession(UUID)
         case link(URL)
         case activate(String)
         case sidebar(bundle: String, title: String, side: AntigravitySideQuestion?, workspace: String?)
@@ -48,6 +49,8 @@ public final class SessionJumpService {
             return useAccessibility
                 ? .sidebar(bundle: "com.deepseek.dsh", title: title, side: nil, workspace: workspace)
                 : .activate("com.deepseek.dsh")
+        case let .claudeSession(id):
+            return id.map(Route.claudeSession) ?? .unavailable
         case let .url(raw):
             return URL(string: raw).map(Route.link) ?? .unavailable
         case let .bundleIdentifier(bundle, _):
@@ -81,6 +84,21 @@ public final class SessionJumpService {
             let workspace = NSWorkspace.shared
             let opened = workspace.urlForApplication(toOpen: url) != nil && workspace.open(url)
             finish(opened ? .openedTarget : .unavailable)
+        case let .claudeSession(sessionID):
+            guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.googlecode.iterm2").isEmpty else {
+                finish(.unavailable)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let found = ClaudeTerminal.focus(sessionID) {
+                    DispatchQueue.main.sync { self.requestID == id }
+                }
+                DispatchQueue.main.async {
+                    guard self.requestID == id else { return }
+                    guard found else { finish(.notFound); return }
+                    finish(.openedTarget)
+                }
+            }
         case let .activate(bundle):
             activateApp(bundle) { finish($0 == nil ? .unavailable : .activatedApp) }
         case let .sidebar(bundle, title, side, workspace):

@@ -140,6 +140,19 @@ The [Antigravity reporter](hooks/antigravity_hook.sh) needs Bash and Python 3. U
 
 </details>
 
+<details>
+<summary>Optional Claude Code session reporter</summary>
+
+Start the reporter with `python3 -I hooks/claude_sessions.py`. Stop it with Ctrl+C. The same rule applies to every current and future session.
+
+Only explicit questions, permission prompts, sandbox requests and worker requests trigger the approval badge. A generic open dialog, a background wait or a missing or unrecognized reason sends one idle event to clear a stale badge without marking the task complete. A running task stays running. If Claude Code adds a new interactive wait reason, add it to `HUMAN_WAITS`. Use `--list` to inspect local wait reasons.
+
+The script checks live `claude` processes and `~/.claude/sessions/*.json` every two seconds. It sends only a session ID, a short ID-based label and status to the local event service. Rows appear as **Agent**. This requires a Claude Code version that writes these registry files. Run the reporter tests with `python3 -B -m unittest discover -s hooks`.
+
+Click a Claude row to focus its iTerm2 pane. SessionOrb verifies the UUID, foreground process, UTC start stamp and terminal device against a unique local pane using iTerm2’s bundled `it2` CLI. This requires iTerm2 in /Applications with its API available and a registry entry containing `procStart`. If the pane is missing, ambiguous, remote or managed by tmux, the jump stops. Other custom reporters retain their usual Terminal behavior.
+
+</details>
+
 ## Development
 
 Run `swift test` for the fixture suite. See the [contributing guide](CONTRIBUTING.md) for optional local checks and adapter development.
