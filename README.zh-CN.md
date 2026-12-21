@@ -143,13 +143,9 @@ HTTP 服务只监听 `127.0.0.1:47821`。`GET /health` 返回 `{"ok":true}`。`P
 <details>
 <summary>可选的 Claude Code 会话上报脚本</summary>
 
-运行 `python3 -I hooks/claude_sessions.py --list` 查看本机 Claude Code 的会话 UUID。如果某个对话框长期打开，导致悬浮球一直显示「待确认」，将下面的示例 UUID 换成该会话的 ID。
+运行 `python3 -I hooks/claude_sessions.py` 启动上报，按 Ctrl+C 停止。所有现有和新建会话自动使用同一规则。
 
-```bash
-python3 -I hooks/claude_sessions.py --ignore-dialog 00000000-0000-4000-8000-000000000001
-```
-
-可以重复使用该参数指定多个会话。脚本只忽略指定会话的 `dialog open`，并发送一次空闲事件清除旧提醒。授权、提问和其他等待状态仍会提醒。按 Ctrl+C 停止脚本。
+只有明确提问、权限申请、沙盒授权和任务确认会触发「待确认」。普通对话框、后台等待及原因缺失或未知的等待只发送一次空闲事件，清除旧提醒且不会误报完成。执行中的任务仍显示「运行中」。如 Claude Code 增加新的交互原因，可用 `--list` 查看并将其加入 `HUMAN_WAITS`。
 
 脚本每两秒检查一次本机的 `claude` 进程和 `~/.claude/sessions/*.json`，仅向本机事件服务发送会话 ID、由 ID 生成的简短标签和状态。会话显示为 **Agent**。此功能需要 Claude Code 版本支持写入这些状态文件。运行 `python3 -B -m unittest discover -s hooks` 可测试脚本。
 

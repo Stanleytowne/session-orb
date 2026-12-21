@@ -32,12 +32,17 @@ def sessions(directory):
             continue
 
 
-def status_for(row, ignore_dialog):
+# A process waiting for its environment does not need the user's approval.
+HUMAN_WAITS = {"permission prompt", "input needed", "sandbox request", "worker request"}
+
+
+def status_for(row):
     status = row.get("status")
     if status == "waiting":
-        if ignore_dialog and row.get("waitingFor") == "dialog open":
-            return "idle"
-        return "waiting_approval"
+        reason = row.get("waitingFor")
+        if isinstance(reason, str) and " ".join(reason.lower().split()) in HUMAN_WAITS:
+            return "waiting_approval"
+        return "idle"
     if status in ("busy", "working", "running"):
         return "running"
     if status in ("failed", "error"):
@@ -67,12 +72,12 @@ def post(session_id, status):
 ACTIVE = ("running", "waiting_approval")
 
 
-def poll(rows, ignored, sent, now):
-    current = {sid: status_for(row, sid in ignored) for sid, row in rows}
+def poll(rows, sent, now):
+    current = {sid: status_for(row) for sid, row in rows}
     for sid in current.keys() | sent.keys():
         status = current.get(sid)
         previous, last_sent = sent.get(sid, (None, 0))
-        # A muted dialog sends one explicit idle event even after a restart,
+        # A passive wait sends one explicit idle event even after a restart,
         # clearing any old approval badge without creating an unread completion.
         # Ordinary idle or missing rows only need to clear an active transition.
         if status is None:
@@ -89,8 +94,6 @@ def poll(rows, ignored, sent, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ignore-dialog", type=UUID, action="append", default=[],
-                        help="Suppress only 'dialog open' for this session UUID (repeatable)")
     parser.add_argument("--list", action="store_true", help="List local session IDs and exit")
     args = parser.parse_args()
     directory = Path.home() / ".claude" / "sessions"
@@ -100,7 +103,7 @@ def main():
         return
     sent = {}
     while True:
-        poll(sessions(directory), args.ignore_dialog, sent, time.monotonic())
+        poll(sessions(directory), sent, time.monotonic())
         time.sleep(2)
 
 
